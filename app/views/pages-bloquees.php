@@ -62,6 +62,11 @@ $defaultAccessByUser = $defaultAccessByUser ?? [];
       pages à lui bloquer. Un blocage est <strong>individuel</strong> : les
       autres utilisateurs de la boutique ne sont pas affectés.
       Le <code>super_admin</code> ne peut jamais être bloqué.
+      <br>
+      <strong>Tableau de bord :</strong> si vous bloquez cette page,
+      l'utilisateur est automatiquement redirigé vers son outil de travail
+      (<code>/caisse</code>, la page hôtel de son rôle, ou son profil) —
+      il n'atterrit jamais sur une page d'erreur.
     </div>
 
 

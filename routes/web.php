@@ -19,7 +19,14 @@ Router::get('/verify-otp', [AuthController::class, 'showVerifyOtp']);
 Router::get('/forgot-password', [AuthController::class, 'showForgotPassword']);
 Router::get('/reset-password', [AuthController::class, 'showResetPassword']);
 
-Router::get('/dashboard', [PageController::class, 'dashboard']);
+// Tableau de bord POS — page d'accueil GENERIQUE (tous les roles).
+//
+// ⚠️ Elle est SOUMISE a la politique d'acces aux pages : le super_admin
+// peut la bloquer pour un utilisateur precis (cf. /pages-bloquees). Un
+// utilisateur dont le tableau de bord est bloque n'est PAS renvoye vers une
+// 403 : il est REDIRIGE vers SON outil de travail (/caisse, page hotel de
+// son role, ou /mon-profil). Le mode « redirect » exprime cela.
+Router::get('/dashboard', [PageController::class, 'dashboard'], 'dashboard', 'redirect');
 // Politique d'accès aux pages (super_admin) — le 3e argument est la clé de
 // page : la route est bloquée si la page est masquée pour l'utilisateur.
 // Voir docs/superpowers/specs/2026-11-18-shop-page-access-policy-design.md

@@ -198,7 +198,9 @@ $storeName = $settingsModel->get('store_name') ?? 'Mon Magasin';
         });
         const data = await res.json();
         if (data.success) {
-          window.location.href = APP_URL + '/dashboard';
+          // Le serveur indique la page d'arrivée : le tableau de bord, sauf
+          // s'il a été bloqué pour cet utilisateur.
+          window.location.href = APP_URL + (data.redirect_to || '/dashboard');
         } else {
           errEl.textContent = data.message;
         }

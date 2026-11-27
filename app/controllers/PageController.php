@@ -328,15 +328,20 @@ class PageController extends Controller
         }
 
         // Page de repli : la page hôtel du rôle effectif si elle existe,
-        // sinon le tableau de bord.
+        // sinon la page d'accueil (tableau de bord — ou l'outil de travail
+        // de l'utilisateur si le tableau de bord est bloqué).
+        //
+        // ⚠️ On ne doit JAMAIS rediriger vers une page bloquée par la
+        // politique : l'utilisateur atterrirait sur une 403. La cible est
+        // donc validée par `resolveHotelRedirectTarget()`.
         $hr = $this->resolveHotelRole();
-        $target = '/dashboard';
-        if ($hr === 'gouvernante') {
-            $target = '/hotel/etages';
-        } elseif ($hr === 'receptionniste') {
-            $target = '/hotel/reception';
-        } elseif (in_array($hr, ['manager', 'admin', 'super_admin'], true)) {
-            $target = '/hotel/tableau-bord';
+        $target = $this->resolveHotelRedirectTarget($hr);
+
+        if ($target === null) {
+            // Aucune page hôtel autorisée : on retombe sur la page
+            // d'accueil (qui peut être le tableau de bord ou, s'il est
+            // bloqué, /mon-profil).
+            $target = $this->resolveLandingPage();
         }
 
         $_SESSION['flash_error'] = 'La caisse n\'est pas accessible avec votre rôle.';
@@ -363,10 +368,7 @@ class PageController extends Controller
 
         $_SESSION['flash_error'] = 'Ce module n\'est pas accessible avec votre rôle.';
 
-        $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-        header('Location: ' . $protocol . '://' . $host . '/dashboard');
-        exit;
+        $this->redirectToLandingPage();
     }
 
     public function recharges()
@@ -468,10 +470,7 @@ class PageController extends Controller
     public function utilisateurs()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $userModel = new User();
         $callerRole = $_SESSION['role'] ?? 'vendeur';
@@ -491,10 +490,7 @@ class PageController extends Controller
     public function otpCodes()
     {
         if (!$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $this->render('otp-codes');
     }
@@ -682,10 +678,7 @@ class PageController extends Controller
             || in_array($hotelRole, ['manager', 'receptionniste'], true);
         if (!$allowed) {
             $_SESSION['flash_error'] = 'Accès réservé au manager et à la réceptionniste.';
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $this->render('hotel-reservations', []);
     }
@@ -706,10 +699,7 @@ class PageController extends Controller
             || in_array($hotelRole, ['manager', 'receptionniste', 'gouvernante'], true);
         if (!$allowed) {
             $_SESSION['flash_error'] = 'Accès réservé au personnel hôtel.';
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $this->render('hotel-guests', []);
     }
@@ -1234,10 +1224,7 @@ class PageController extends Controller
         $hr = $this->resolveHotelRole();
         if (!in_array($hr, $allowedRoles, true)) {
             $_SESSION['flash_error'] = 'Accès au module hôtel non autorisé pour votre rôle.';
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
     }
 
@@ -1423,10 +1410,7 @@ class PageController extends Controller
     public function analytics()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         // Droit d'accès par utilisateur (`utilisateurs.acces_analytics`).
         // ⚠️ Redondant pour les rôles de pilotage (déjà bloqués par le
@@ -1705,10 +1689,7 @@ class PageController extends Controller
     public function parametres()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $data = [];
         if ($this->isSuperAdmin()) {
@@ -1720,10 +1701,7 @@ class PageController extends Controller
     public function taxes()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $taxModel = new \App\Models\Tax();
         $taxes = $taxModel->getAll();
@@ -1733,10 +1711,7 @@ class PageController extends Controller
     public function categories()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $productModel = new Product();
         $categoryModel = new \App\Models\Category();
@@ -1779,10 +1754,7 @@ class PageController extends Controller
     public function shops()
     {
         if (!$this->isSuperAdmin()) {
-            $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-            $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
-            header('Location: ' . $protocol . '://' . $host . '/dashboard');
-            exit;
+            $this->redirectToLandingPage();
         }
         $shopModel = new \App\Models\Shop();
         $shops = $shopModel->getAll();

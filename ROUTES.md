@@ -26,7 +26,7 @@
 
 | Méthode | Route         | Contrôleur     | Action     | Description                        | Accès                        |
 | ------- | ------------- | -------------- | ---------- | ---------------------------------- | ---------------------------- |
-| GET     | `/dashboard`  | PageController | dashboard  | Tableau de bord avec statistiques  | Tous                         |
+| GET     | `/dashboard`  | PageController | dashboard  | Tableau de bord avec statistiques  | Tous (bloquable → redirection) |
 | GET     | `/caisse`     | PageController | caisse     | Interface de caisse/point de vente | Droit POS (cf. ci-dessous)   |
 | GET     | `/produits`   | PageController | produits   | Liste des produits                 | Droit POS (cf. ci-dessous)   |
 | GET     | `/historique` | PageController | historique | Historique des ventes              | Droit POS (cf. ci-dessous)   |
@@ -124,13 +124,19 @@ page pour chacun d'eux. La modale de sélection est partagée avec
 `/hotel/roles` (`app/views/partials/pages-access-modal.php`).
 
 Chaque écran ne propose que **sa famille de pages** : `/pages-bloquees` gère
-les 12 pages POS, `/hotel/roles` les 9 pages Hôtel. Un blocage POS n'est donc
+les 13 pages POS, `/hotel/roles` les 9 pages Hôtel. Un blocage POS n'est donc
 pas visible ni modifiable depuis `/hotel/roles`, et inversement.
 
 Dans la modale, les pages hors du périmètre de l'utilisateur (droits
 `acces_*`, rôle applicatif, rôle métier hôtel) sont **floutées** et marquées
 « hors périmètre », mais restent **cochables** :
 `UserPageAccessService::isPageAvailableByDefault()`.
+
+⚠️ **`/dashboard` est bloquable, mais PAS en 403** : un utilisateur privé
+de son tableau de bord est **redirigé** vers son outil de travail
+(`/caisse`, page hôtel de son rôle, ou `/mon-profil`). La cible ne peut
+jamais être une page bloquée — voir `AGENT.md` § « Blocage du tableau de
+bord — REDIRECTION (pas de 403) ».
 
 ### Module Hôtel (PMS)
 
@@ -979,6 +985,38 @@ choisir librement un NIF : l'ISF est résolu depuis `shops.isf`.
 | GET | `/api/reports/dgi/z` | ReportController | generateDgiZReport | Admin | Agrégat DGI de la période à clôturer (lecture seule) |
 | POST | `/api/reports/dgi/z` | ReportController | generateDgiZClosure | Admin | Clôture DGI : enregistrement + chaînage de la période |
 | GET | `/api/reports/dgi/z-history` | ReportController | getDgiZHistory | Admin | Historique des clôtures DGI |
+
+### Export Excel des rapports (.xlsx)
+
+Les trois rapports de la page `/rapports` sont exportables en Excel. Le
+fichier produit reprend exactement les chiffres affichés à l'écran.
+
+| Méthode | Route | Contrôleur | Action | Auth | Description |
+| ------- | ----- | ---------- | ------ | ---- | ----------- |
+| GET | `/api/reports/export/x` | ReportController | exportDgiX | Admin | Export Excel du rapport X DGI (période `from`/`to`) |
+| GET | `/api/reports/export/z` | ReportController | exportDgiZ | Admin | Export Excel de la période Z à clôturer (lecture seule) |
+| GET | `/api/reports/export/a` | ReportController | exportA | Admin | Export Excel du dernier A-rapport (sans clôture) |
+
+**Paramètres query :**
+
+| Paramètre | Type | Requis | Description |
+| --------- | ---- | ------ | ----------- |
+| `from` | date | Export X | Début de période (`YYYY-MM-DD`, défaut = aujourd'hui) |
+| `to` | date | Export X | Fin de période (`YYYY-MM-DD`, défaut = aujourd'hui) |
+| `shop_id` | int | Super-admin | Restreint à une boutique (sinon : ISF de l'entreprise) |
+| `types` | csv | Non | Filtre DGI par type de facture (`FV,FT`, …) |
+
+**Réponse :** un fichier `.xlsx` (`application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`).
+En cas d'erreur, la réponse est du **JSON** (`{ "success": false, "message": "…" }`).
+
+> ⚠️ **L'export A ne clôture RIEN.** Il relit la période du *dernier*
+> A-rapport enregistré (`a_reports`). Régénérer l'A-rapport depuis l'export
+> créerait un rapport supplémentaire et clôturerait une seconde période
+> (donc les mêmes ventes seraient comptées deux fois). Si aucun A-rapport
+> n'existe pour la boutique, la réponse est un `404`.
+
+> Le **NIF** n'est jamais exporté : seule l'**ISF** figure au fichier (même
+> règle que le ticket d'impression).
 
 > ⚠️ **Le Z local est désactivé.** La route `GET /api/reports/z-report` a été
 > retirée : la clôture de référence est **uniquement** la clôture DGI

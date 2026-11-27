@@ -59,7 +59,8 @@ final class UserPageAccessService
      * @var array<string, array{label: string, family: string}>
      */
     private const CATALOG = [
-        // ── Pages generales (12) ───────────────────────────────────────────
+        // ── Pages generales (13) ───────────────────────────────────────────
+        'dashboard'     => ['label' => 'Tableau de bord',        'family' => self::FAMILY_GENERAL],
         'caisse'        => ['label' => 'Caisse / POS',           'family' => self::FAMILY_GENERAL],
         'recharges'     => ['label' => 'Recharges',               'family' => self::FAMILY_GENERAL],
         'produits'      => ['label' => 'Produits',                'family' => self::FAMILY_GENERAL],
@@ -204,6 +205,14 @@ final class UserPageAccessService
 
         // Le super_admin a tout.
         if ($role === 'super_admin') {
+            return true;
+        }
+
+        // ── Tableau de bord POS ──────────────────────────────────────
+        // C'est la page d'accueil GENERIQUE du POS : elle ne montre que
+        // les donnees de sa propre boutique et n'est reservee a aucun
+        // role. Seul un blocage individuel peut la retirer.
+        if ($pageKey === 'dashboard') {
             return true;
         }
 
@@ -377,6 +386,161 @@ final class UserPageAccessService
         }
 
         return $map;
+    }
+
+    /**
+     * La page vers laquelle rediriger un utilisateur dont le tableau de
+     * bord est bloque.
+     *
+     * ⚠️ On ne doit JAMAIS rediriger vers une page bloquee : l'utilisateur
+     * atterrirait sur une page d'erreur — ou, pire, sur une BOUCLE de
+     * redirections. La cible est donc cherchee parmi les pages dont
+     * l'acces est REELLEMENT ouvert, dans l'ordre de preference du role.
+     *
+     * Ordre de preference :
+     *   1. `/caisse`     — le poste de travail du vendeur ;
+     *   2. `/hotel/...`  — l'outil du role metier hotel ;
+     *   3. `/mon-profil` — hors catalogue, donc jamais bloquable.
+     *
+     * La verification porte sur les DEUX gardes :
+     *   - la politique d'acces aux pages (`user_page_access`) ;
+     *   - le droit de module (`utilisateurs.acces_caisse`) pour la caisse,
+     *     et le feature flag API `hotel` pour les pages hotel.
+     * Sans cela, un vendeur sans `acces_caisse` serait renvoye vers
+     * `/caisse`, qui le renverrait vers `/dashboard`, qui le renverrait
+     * vers `/caisse`… (boucle).
+     *
+     * @param int $userId Identifiant de l'utilisateur (role relu en base).
+     * @return string|null L'URL de redirection, ou null si aucune page
+     *                     n'est autorisee.
+     */
+    public static function resolveFallbackTarget(int $userId): ?string
+    {
+        if ($userId <= 0) {
+            return null;
+        }
+
+        $context = self::resolveUserContext($userId);
+        if ($context === false) {
+            return null;
+        }
+
+        // Le super_admin n'est jamais bloque : il n'a pas besoin de repli.
+        if ($context['role'] === 'super_admin') {
+            return '/dashboard';
+        }
+
+        $service = new self();
+
+        // 1. La caisse : le poste de travail du vendeur.
+        //    La politique ET le droit de module doivent tous deux l'ouvrir.
+        if ($service->isPageAllowedForUser('caisse', $userId)
+            && self::isModuleAccessible('caisse', $userId)
+        ) {
+            return '/caisse';
+        }
+
+        // 2. L'outil hotel du role effectif, si la page est autorisee.
+        $hotelRole = self::resolveHotelRoleForUser($userId);
+        $hotelCandidates = [
+            'manager'        => ['hotel_tableau_bord', 'hotel_reception', 'hotel_etages'],
+            'receptionniste' => ['hotel_reception', 'hotel_etages'],
+            'gouvernante'    => ['hotel_etages', 'hotel_reception'],
+            'aucun'         => [],
+        ];
+        $hotelUrls = [
+            'hotel_tableau_bord' => '/hotel/tableau-bord',
+            'hotel_reception'    => '/hotel/reception',
+            'hotel_etages'       => '/hotel/etages',
+        ];
+        if (self::isHotelModuleAccessible()) {
+            foreach ($hotelCandidates[$hotelRole] ?? [] as $pageKey) {
+                if ($service->isPageAllowedForUser($pageKey, $userId)) {
+                    return $hotelUrls[$pageKey];
+                }
+            }
+        }
+
+        // 3. Le profil : hors catalogue, donc jamais bloquable.
+        return '/mon-profil';
+    }
+
+    /**
+     * Le droit de module (`utilisateurs.acces_<module>`) est-il ouvert ?
+     *
+     * Meme source de verite que la garde backend
+     * (`Controller::isModuleAccessAllowed()`) : le lien visible et l'acces
+     * reel ne peuvent donc pas diverger.
+     *
+     * @param string $module Cle de \App\Models\User::MODULES_ACCES.
+     */
+    public static function isModuleAccessible(string $module, int $userId): bool
+    {
+        try {
+            return (new \App\Models\User())->canAccessModule($module, $userId);
+        } catch (\Throwable $e) {
+            error_log('[UserPageAccessService] isModuleAccessible error: ' . $e->getMessage());
+            return false; // Fail-closed.
+        }
+    }
+
+    /**
+     * Le module hotel est-il souscrit pour cette boutique ?
+     *
+     * Meme garde que `Controller::requireHotelApiAccess()` : sans le flag
+     * API `hotel`, les pages hotel renvoient une 403 — on ne doit donc pas
+     * y rediriger l'utilisateur.
+     */
+    public static function isHotelModuleAccessible(): bool
+    {
+        try {
+            return (new \App\Services\RechargeAccessService())->canAccessHotel();
+        } catch (\Throwable $e) {
+            error_log('[UserPageAccessService] isHotelModuleAccessible error: ' . $e->getMessage());
+            return false; // Fail-closed.
+        }
+    }
+
+    /**
+     * Le role metier hotel EFFECTIF d'un utilisateur, lu en base.
+     *
+     * Meme regle que `PageController::resolveHotelRole()` : le role
+     * applicatif `admin` vaut « manager », `super_admin` vaut « super_admin ».
+     *
+     * @return string 'manager' | 'receptionniste' | 'gouvernante' | 'aucun'
+     */
+    public static function resolveHotelRoleForUser(int $userId): string
+    {
+        $context = self::resolveUserContext($userId);
+        if ($context === false) {
+            return 'aucun';
+        }
+
+        $role = $context['role'];
+
+        if ($role === 'super_admin') {
+            return 'super_admin';
+        }
+        if ($role === 'admin') {
+            return 'manager';
+        }
+
+        try {
+            $row = \App\Core\Database::getInstance()->fetch(
+                'SELECT hotel_role FROM utilisateurs WHERE id = ? LIMIT 1',
+                [$userId]
+            );
+        } catch (\Throwable $e) {
+            error_log('[UserPageAccessService] resolveHotelRoleForUser error: ' . $e->getMessage());
+            return 'aucun';
+        }
+
+        $hotelRole = (string)($row['hotel_role'] ?? '');
+        if (in_array($hotelRole, ['manager', 'receptionniste', 'gouvernante'], true)) {
+            return $hotelRole;
+        }
+
+        return 'aucun';
     }
 
     /**

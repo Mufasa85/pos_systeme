@@ -957,6 +957,14 @@ Router::get('/api/reports/a-history', [ReportController::class, 'getAReportHisto
 Router::get('/api/reports/history', [ReportController::class, 'getReportHistory'], 'rapports');
 Router::get('/api/reports/print/[i:id]', [ReportController::class, 'printReport'], 'rapports');
 
+// Export Excel (.xlsx) des rapports fiscaux.
+// - X : rapport DGI pour une période personnalisée (mêmes données que l'affichage)
+// - Z : période DGI à clôturer (lecture seule)
+// - A : dernier A-rapport enregistré — l'export NE CLÔTURE RIEN
+Router::get('/api/reports/export/x', [ReportController::class, 'exportDgiX'], 'rapports');
+Router::get('/api/reports/export/z', [ReportController::class, 'exportDgiZ'], 'rapports');
+Router::get('/api/reports/export/a', [ReportController::class, 'exportA'], 'rapports');
+
 // Rapports DGI aggregés fournis par OSAT.
 // - X : periode personnalisée, en lecture seule.
 // - Z : consultation (lecture seule) de la période à clôturer.
@@ -971,7 +979,11 @@ Router::get('/api/reports/dgi/z-history', [ReportController::class, 'getDgiZHist
 // Remplace les agrégats SQL locaux par les montants officiels DGI.
 // ⚠️ 3 périodes = 3 appels provider (~1,7 s chacun) : la page ne doit pas
 // attendre, le frontend injecte les valeurs après le rendu.
-Router::get('/api/dashboard/dgi-stats', [DashboardController::class, 'dgiStats']);
+//
+// La politique d'acces aux pages s'applique : si le super_admin a bloque
+// le tableau de bord pour cet utilisateur, l'API est refusee en 403
+// (elle ne sert qu'a alimenter cette page).
+Router::get('/api/dashboard/dgi-stats', [DashboardController::class, 'dgiStats'], 'dashboard');
 
 // ── Module Pressing — suivi des commandes de pressing ───
 // Référence : docs/PLAN_PRESSING.md

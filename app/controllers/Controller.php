@@ -127,6 +127,60 @@ class Controller
         return isset($_SESSION['user_id']);
     }
 
+    /**
+     * La page d'accueil de l'utilisateur, compte tenu de la politique
+     * d'acces aux pages.
+     *
+     * Par défaut : le tableau de bord. Mais si le super_admin a BLOQUE le
+     * tableau de bord pour cet utilisateur, on renvoie son outil de travail
+     * (/caisse, page hotel de son role, ou /mon-profil).
+     *
+     * ⚠️ Cette resolution est la source de verite des redirections : elle
+     * garantit qu'aucun flux ne renvoie vers une page bloquee (403) et
+     * qu'aucune boucle de redirection n'est possible.
+     *
+     * @param int|null $userId Identifiant de l'utilisateur ; null = celui
+     *        de la session.
+     */
+    protected function resolveLandingPage(?int $userId = null): string
+    {
+        if ($userId === null) {
+            $userId = (int)($_SESSION['user_id'] ?? 0);
+        }
+        if ($userId <= 0) {
+            return '/dashboard';
+        }
+
+        try {
+            $service = new \App\Services\UserPageAccessService();
+
+            if ($service->isPageAllowedForUser('dashboard', $userId)) {
+                return '/dashboard';
+            }
+
+            return $service->resolveFallbackTarget($userId) ?? '/mon-profil';
+        } catch (\Throwable $e) {
+            error_log('resolveLandingPage error: ' . $e->getMessage());
+            return '/dashboard';
+        }
+    }
+
+    /**
+     * Redirige l'utilisateur vers sa page d'accueil (cf.
+     * `resolveLandingPage()`).
+     *
+     * Remplace les redirections codées en dur vers `/dashboard` : si le
+     * tableau de bord est bloqué, elles mèneraient à une seconde
+     * redirection.
+     */
+    protected function redirectToLandingPage(): void
+    {
+        $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        header('Location: ' . $protocol . '://' . $host . $this->resolveLandingPage());
+        exit;
+    }
+
     protected function requireAuth()
     {
         if (!$this->isAuthenticated()) {

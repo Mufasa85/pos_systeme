@@ -16,13 +16,39 @@ class AuthController extends Controller
     public function showLogin()
     {
         if (isset($_SESSION['user_id'])) {
-            header('Location: /dashboard');
+            header('Location: ' . $this->resolvePostLoginTarget((int)$_SESSION['user_id']));
             exit;
         }
         // Si on arrive ici après une désactivation de boutique, exposer
         // le flag à la vue login pour qu'elle affiche un message explicite.
         $shopDisabledReason = ($_GET['reason'] ?? '') === 'shop_disabled';
         require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'views/login.php';
+    }
+
+    /**
+     * La page sur laquelle l'utilisateur doit atterrir apres connexion.
+     *
+     * Par défaut : le tableau de bord. Mais si le super_admin a BLOQUÉ le
+     * tableau de bord pour cet utilisateur, on l'envoie directement vers SON
+     * outil de travail (/caisse, page hôtel de son rôle, ou /mon-profil) :
+     * il ne doit pas atterrir sur une redirection.
+     *
+     * @param int $userId Identifiant de l'utilisateur connecté.
+     */
+    private function resolvePostLoginTarget(int $userId): string
+    {
+        try {
+            $service = new \App\Services\UserPageAccessService();
+
+            if ($service->isPageAllowedForUser('dashboard', $userId)) {
+                return '/dashboard';
+            }
+
+            return $service->resolveFallbackTarget($userId) ?? '/mon-profil';
+        } catch (\Throwable $e) {
+            error_log('[AuthController] resolvePostLoginTarget error: ' . $e->getMessage());
+            return '/dashboard';
+        }
     }
 
     public function showVerifyOtp()
@@ -190,7 +216,12 @@ class AuthController extends Controller
 
         // Pas de 2FA : connexion directe
         $this->completeLogin($user);
-        $this->json(['success' => true]);
+        $this->json([
+            'success' => true,
+            // Page d'arrivée : le tableau de bord, sauf s'il est bloqué pour
+            // cet utilisateur (alors on l'envoie vers son outil de travail).
+            'redirect_to' => $this->resolvePostLoginTarget((int)$user['id']),
+        ]);
     }
 
     // ── Vérification OTP (étape 2) ──────────────────────────────
@@ -227,7 +258,12 @@ class AuthController extends Controller
             $userData = $_SESSION['otp_user_data'];
             unset($_SESSION['otp_user_id'], $_SESSION['otp_user_data']);
             $this->completeLogin($userData);
-            $this->json(['success' => true]);
+            $this->json([
+                'success' => true,
+                // Page d'arrivée : le tableau de bord, sauf s'il est bloqué
+                // pour cet utilisateur.
+                'redirect_to' => $this->resolvePostLoginTarget((int)$userId),
+            ]);
         } else {
             // Debug : lister les codes en base pour cet utilisateur
             $db = \App\Core\Database::getInstance();

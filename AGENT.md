@@ -166,7 +166,7 @@ un utilisateur **précis**, sans toucher à son rôle ni à ses droits `acces_*`
 | Clé unique           | `(user_id, page_key)`                                         |
 | Source de vérité     | `UserPageAccessService`                                      |
 | Modèle               | `app/models/UserPageAccess.php`                               |
-| Catalogue            | `UserPageAccessService::CATALOG` (21 pages : 12 POS + 9 Hôtel) |
+| Catalogue            | `UserPageAccessService::CATALOG` (22 pages : 13 POS + 9 Hôtel) |
 | Qui peut les régler  | **`super_admin` uniquement**                                  |
 | Écran                | `/pages-bloquees` (sidebar `super_admin`)                    |
 | Réglage              | `/hotel/roles` → colonne « Pages bloquées »                   |
@@ -215,7 +215,7 @@ JS. Il ne doit donc pas être dupliqué.
 
 | Écran              | Famille      | Pages proposées          |
 | ------------------ | ------------ | ------------------------ |
-| `/pages-bloquees`  | `general`    | 12 pages POS             |
+| `/pages-bloquees`  | `general`    | 13 pages POS             |
 | `/hotel/roles`     | `hotel`      | 9 pages Hôtel            |
 
 Le catalogue est filtré côté PHP (`UserPageAccessService::getCatalogForFamily()`)
@@ -225,6 +225,47 @@ n'apparaît donc pas dans `/hotel/roles`, et inversement.
 
 ⚠️ Un blocage d'une famille **n'est pas modifiable** depuis l'écran de
 l'autre famille : la modale n'en propose que sa famille.
+
+### Blocage du tableau de bord — REDIRECTION (pas de 403)
+
+`/dashboard` est la page d'accueil **générique** du POS : elle n'est réservée
+à aucun rôle (ni `admin`, ni `vendeur`, ni rôle hôtel). Elle est donc
+**bloquable individuellement** comme les autres pages de la famille
+`general`.
+
+Mais un tableau de bord bloqué ne doit **pas** renvoyer une 403 : la
+personne n'a pas fait de faute, elle est simplement privée de son écran
+d'accueil. Elle est **redirigée vers son outil de travail** :
+
+| Situation                                          | Cible de redirection        |
+| -------------------------------------------------- | --------------------------- |
+| Vendeur / admin avec `acces_caisse`                 | `/caisse`                   |
+| Rôle hôtel + module hôtel souscrit                   | page hôtel du rôle          |
+| Aucune page accessible (caisse fermée, etc.)         | `/mon-profil`               |
+| `super_admin`                                       | jamais redirigé             |
+
+⚠️ **La cible ne peut jamais être une page bloquée** : la résolution
+combine la politique d'accès aux pages ET le droit de module
+(`utilisateurs.acces_caisse`) / le feature flag API `hotel`. Sans cette
+double vérification, un vendeur sans `acces_caisse` serait renvoyé vers
+`/caisse`, qui le renverrait vers `/dashboard` — **boucle de redirection**.
+
+| Élément                | Valeur                                                       |
+| ---------------------- | ------------------------------------------------------------ |
+| Mode de garde          | `'redirect'` (4e argument de `Router::get()`)               |
+| Résolution de la cible | `UserPageAccessService::resolveFallbackTarget()`             |
+| Point d'entrée Router  | `Router::redirectToFallback()` / `resolveFallbackRedirectTarget()` |
+| Page d'accueil (login) | `AuthController::resolvePostLoginTarget()` + champ `redirect_to` |
+| Sidebar                | lien « Tableau de bord » masqué (`header.php`)               |
+| API                    | `GET /api/dashboard/dgi-stats` → 403 `page_not_allowed`      |
+
+Toutes les redirections codées en dur vers `/dashboard` ont été remplacées
+par `Controller::redirectToLandingPage()` : elles resolvent la même cible,
+donc aucune ne peut mener à une 403 ni créer une boucle.
+
+Scripts de vérification bout-en-bout (serveur `php -S` réel) :
+`scripts/verify_dashboard_block_redirect.php` et
+`scripts/verify_dashboard_block_fallbacks.php`.
 
 ### Floutage des pages hors périmètre (`isPageAvailableByDefault()`)
 

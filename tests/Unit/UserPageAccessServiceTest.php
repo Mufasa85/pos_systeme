@@ -95,14 +95,14 @@ class UserPageAccessServiceTest extends TestCase
         $this->assertSame(UserPageAccessService::FAMILY_HOTEL, $catalog['hotel_reception']['family']);
     }
 
-    public function testLeCatalogueCouvreLesVingtEtUnePages(): void
+    public function testLeCatalogueCouvreLesVingtDeuxPages(): void
     {
         $catalog = UserPageAccessService::getCatalog();
 
         $this->assertCount(
-            21,
+            22,
             $catalog,
-            'Le catalogue doit contenir 12 pages generales + 9 pages Hotel.'
+            'Le catalogue doit contenir 13 pages generales + 9 pages Hotel.'
         );
     }
 
@@ -111,9 +111,10 @@ class UserPageAccessServiceTest extends TestCase
         $general = UserPageAccessService::getPageKeys(UserPageAccessService::FAMILY_GENERAL);
         $hotel = UserPageAccessService::getPageKeys(UserPageAccessService::FAMILY_HOTEL);
 
-        $this->assertCount(12, $general);
+        $this->assertCount(13, $general);
         $this->assertCount(9, $hotel);
         $this->assertContains('caisse', $general);
+        $this->assertContains('dashboard', $general);
         $this->assertContains('hotel_reception', $hotel);
         $this->assertNotContains('hotel_reception', $general);
     }
@@ -174,7 +175,7 @@ class UserPageAccessServiceTest extends TestCase
 
         $map = $service->getVisibilityMap($this->vendeurId);
 
-        $this->assertCount(21, $map);
+        $this->assertCount(22, $map);
         foreach ($map as $pageKey => $visible) {
             $this->assertTrue($visible, 'La page « ' . $pageKey . ' » doit etre visible.');
         }
@@ -376,6 +377,103 @@ class UserPageAccessServiceTest extends TestCase
         $this->assertFalse(
             UserPageAccessService::isPageAvailableByDefault('page_inconnue', ['role' => 'admin'])
         );
+    }
+
+    // ── Blocage du tableau de bord ─────────────────────────────────────
+
+    public function testLeTableauDeBordEstDansLePerimetreDeTousLesRoles(): void
+    {
+        // Le tableau de bord est la page d'accueil GENERIQUE du POS :
+        // elle n'est reservee a aucun role.
+        $vendeur = ['role' => 'vendeur', 'hotel_role' => null];
+        $this->assertTrue(UserPageAccessService::isPageAvailableByDefault('dashboard', $vendeur));
+
+        $gouvernante = ['role' => 'vendeur', 'hotel_role' => 'gouvernante'];
+        $this->assertTrue(UserPageAccessService::isPageAvailableByDefault('dashboard', $gouvernante));
+    }
+
+    public function testLeTableauDeBordPeutEtreBloqueIndividuellement(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+        $service = new UserPageAccessService();
+
+        $this->assertFalse(
+            $service->isPageAllowedForUser('dashboard', $this->vendeurId),
+            'Le tableau de bord doit etre retire.'
+        );
+        $this->assertTrue(
+            $service->isPageAllowedForUser('dashboard', $this->adminId),
+            'Le blocage ne doit pas toucher les autres utilisateurs.'
+        );
+    }
+
+    public function testLeTableauDeBordMasqueDansLaSidebar(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+        $service = new UserPageAccessService();
+
+        $map = $service->getVisibilityMap($this->vendeurId);
+
+        $this->assertFalse($map['dashboard'], 'Le lien Tableau de bord doit etre masque.');
+        $this->assertTrue($map['caisse'], 'Les autres pages restent visibles.');
+    }
+
+    // ── Page de repli (redirection) ─────────────────────────────────────
+
+    public function testLaPageDeRepliEstLaCaissePourUnVendeur(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+
+        $target = UserPageAccessService::resolveFallbackTarget($this->vendeurId);
+
+        $this->assertSame('/caisse', $target);
+    }
+
+    public function testLaPageDeRepliEviteLaCaisseSiElleEstBloquee(): void
+    {
+        // Si la caisse est bloquee elle aussi, on ne doit PAS y renvoyer :
+        // cela provoquerait une boucle de redirections.
+        $this->bloquer($this->vendeurId, 'dashboard');
+        $this->bloquer($this->vendeurId, 'caisse');
+
+        $target = UserPageAccessService::resolveFallbackTarget($this->vendeurId);
+
+        $this->assertNotSame('/caisse', $target);
+        $this->assertNotSame('/dashboard', $target);
+    }
+
+    public function testLaPageDeRepliNeViseJamaisUnePageBloquee(): void
+    {
+        // Toutes les pages configurables sont bloquees : la seule cible
+        // possible est /mon-profil (hors catalogue, jamais bloquable).
+        foreach (UserPageAccessService::getPageKeys(UserPageAccessService::FAMILY_GENERAL) as $key) {
+            $this->bloquer($this->vendeurId, $key);
+        }
+
+        $target = UserPageAccessService::resolveFallbackTarget($this->vendeurId);
+
+        $this->assertSame('/mon-profil', $target);
+    }
+
+    public function testLeSuperAdminNaPasDePageDeRepli(): void
+    {
+        // Le super_admin n'est jamais bloque : son repli reste le tableau
+        // de bord.
+        $target = UserPageAccessService::resolveFallbackTarget($this->superAdminId);
+
+        $this->assertSame('/dashboard', $target);
+    }
+
+    public function testUnUtilisateurInconnuNaPasDePageDeRepli(): void
+    {
+        $this->assertNull(UserPageAccessService::resolveFallbackTarget(999999999));
+    }
+
+    public function testLeRoleHotelEffectifEstLuEnBase(): void
+    {
+        $this->assertSame('manager', UserPageAccessService::resolveHotelRoleForUser($this->adminId));
+        $this->assertSame('aucun', UserPageAccessService::resolveHotelRoleForUser($this->vendeurId));
+        $this->assertSame('super_admin', UserPageAccessService::resolveHotelRoleForUser($this->superAdminId));
     }
 
 

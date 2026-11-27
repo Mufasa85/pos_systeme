@@ -489,7 +489,10 @@ $companyName = $companyInfo['name'] ?? 'Mon Entreprise';
         if (data.success && data.requires_otp) {
           window.location.href = APP_URL + '/verify-otp';
         } else if (data.success) {
-          window.location.href = APP_URL + '/dashboard';
+          // Le serveur indique la page d'arrivée : le tableau de bord, sauf
+          // s'il a été bloqué pour cet utilisateur (alors son outil de
+          // travail : /caisse, page hôtel de son rôle, ou /mon-profil).
+          window.location.href = APP_URL + (data.redirect_to || '/dashboard');
         } else {
           document.getElementById('login-error').textContent = data.message;
         }

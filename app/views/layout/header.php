@@ -258,15 +258,6 @@
 
       <nav class="sidebar-nav">
         <?php $currentPage = $page ?? 'dashboard'; ?>
-        <a href="/dashboard" class="nav-item <?= $currentPage == 'dashboard' ? 'active' : '' ?>">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="7" height="7"></rect>
-            <rect x="14" y="3" width="7" height="7"></rect>
-            <rect x="14" y="14" width="7" height="7"></rect>
-            <rect x="3" y="14" width="7" height="7"></rect>
-          </svg>
-          <span>Tableau de bord</span>
-        </a>
         <?php
         // ── Droits d'accès aux modules du POS (par utilisateur) ─────────
         // Colonnes `utilisateurs.acces_*` (migrations 2026_11_14 / 2026_11_15),
@@ -330,6 +321,17 @@
           }
         }
         ?>
+        <?php if ($pageVisibility['dashboard'] ?? true): ?>
+        <a href="/dashboard" class="nav-item <?= $currentPage == 'dashboard' ? 'active' : '' ?>">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="3" y="3" width="7" height="7"></rect>
+            <rect x="14" y="3" width="7" height="7"></rect>
+            <rect x="14" y="14" width="7" height="7"></rect>
+            <rect x="3" y="14" width="7" height="7"></rect>
+          </svg>
+          <span>Tableau de bord</span>
+        </a>
+        <?php endif; ?>
         <?php if ($canCaisse && ($pageVisibility['caisse'] ?? false)): ?>
           <a href="/caisse" class="nav-item <?= $currentPage == 'caisse' ? 'active' : '' ?>">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

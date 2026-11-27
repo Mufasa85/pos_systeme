@@ -228,6 +228,94 @@ class UserPageAccessRoutesTest extends TestCase
         $this->assertStringContainsString('CIBLE_ATEIGNTE', $result['body']);
     }
 
+    // ── Tableau de bord bloque : REDIRECTION (pas de 403) ───────────────
+
+    /**
+     * Un tableau de bord bloque ne doit PAS renvoyer une 403 : il doit
+     * rediriger l'utilisateur vers SON outil de travail.
+     */
+    public function testUnTableauDeBordBloqueRedirigeVersLaCaisse(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+
+        $_SESSION = ['user_id' => $this->vendeurId, 'role' => 'vendeur', 'shop_id' => $this->shopId];
+
+        $target = \App\Core\Router::resolveFallbackRedirectTarget();
+
+        $this->assertSame(
+            '/caisse',
+            $target,
+            'Un vendeur sans acces a la caisse doit atterrir dessus.'
+        );
+    }
+
+    /**
+     * La redirection ne doit JAMAIS viser une page bloquee : cela
+     * produirait une 403 (ou une boucle de redirections).
+     */
+    public function testLaRedirectionNeViseJamaisUnePageBloquee(): void
+    {
+        // On bloque le tableau de bord ET la caisse.
+        $this->bloquer($this->vendeurId, 'dashboard');
+        $this->bloquer($this->vendeurId, 'caisse');
+
+        $_SESSION = ['user_id' => $this->vendeurId, 'role' => 'vendeur', 'shop_id' => $this->shopId];
+
+        $target = \App\Core\Router::resolveFallbackRedirectTarget();
+
+        $this->assertNotSame('/dashboard', $target, 'Le tableau de bord est bloque.');
+        $this->assertNotSame('/caisse', $target, 'La caisse est bloquee.');
+
+        $service = new \App\Services\UserPageAccessService();
+        $targetKey = array_search($target, [
+            '/dashboard'       => 'dashboard',
+            '/caisse'          => 'caisse',
+            '/hotel/etages'    => 'hotel_etages',
+            '/hotel/reception' => 'hotel_reception',
+        ], true);
+
+        if ($targetKey !== false) {
+            $this->assertTrue(
+                $service->isPageAllowedForUser($targetKey, $this->vendeurId),
+                'La cible de redirection doit etre une page AUTORISEE.'
+            );
+        }
+    }
+
+    /**
+     * Le super_admin n'est jamais bloque : la redirection ne le concerne pas.
+     */
+    public function testLeSuperAdminNestJamaisRedirige(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+
+        $_SESSION = ['user_id' => $this->superAdminId, 'role' => 'super_admin', 'shop_id' => null];
+
+        $target = \App\Core\Router::resolveFallbackRedirectTarget();
+
+        $this->assertSame('/dashboard', $target);
+    }
+
+    /**
+     * La decision de la garde backend : la page `/dashboard` est refusee
+     * quand elle est bloquee (c'est ce qui declenche la redirection).
+     */
+    public function testLaGardeBackendRefuseLeTableauDeBordBloque(): void
+    {
+        $this->bloquer($this->vendeurId, 'dashboard');
+
+        $service = new \App\Services\UserPageAccessService();
+
+        $this->assertFalse(
+            $service->isPageAllowedForUser('dashboard', $this->vendeurId),
+            'La garde backend doit refuser le tableau de bord bloque.'
+        );
+        $this->assertTrue(
+            $service->isPageAllowedForUser('dashboard', $this->adminId),
+            'Le blocage ne doit pas toucher les autres utilisateurs.'
+        );
+    }
+
     public function testUnePageBloqueeRenvoie403(): void
     {
         $this->bloquer($this->vendeurId, 'rapports');
@@ -611,9 +699,9 @@ class UserPageAccessRoutesTest extends TestCase
 
         $data = $result['data'];
         $this->assertCount(
-            12,
+            13,
             $data['pagesCatalog'],
-            'Cet ecran ne propose que les pages POS (12), pas les pages Hotel.'
+            'Cet ecran ne propose que les pages POS (13), pas les pages Hotel.'
         );
         $this->assertNotEmpty($data['pageUsers'], 'Les utilisateurs de la boutique doivent etre listes.');
         $this->assertSame($this->shopId, (int)$data['pageShopId']);
@@ -662,8 +750,9 @@ class UserPageAccessRoutesTest extends TestCase
             \App\Services\UserPageAccessService::FAMILY_GENERAL
         );
 
-        $this->assertCount(12, $catalog, 'La famille generale contient 12 pages.');
+        $this->assertCount(13, $catalog, 'La famille generale contient 13 pages.');
         $this->assertArrayHasKey('rapports', $catalog);
+        $this->assertArrayHasKey('dashboard', $catalog);
         $this->assertArrayNotHasKey('hotel_reception', $catalog);
     }
 

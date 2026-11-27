@@ -102,6 +102,14 @@ class Router
         if (is_array($match) && isset($match['name'])) {
             $policy = self::$routePolicies[$match['name']] ?? null;
             if ($policy !== null && !self::policyAllows($policy)) {
+                // Mode « redirect » : la page bloquee est redirigee vers la
+                // page de repli de l'utilisateur (au lieu d'une 403).
+                // C'est le cas du tableau de bord : un utilisateur qui en
+                // est prive doit atterrir sur SON outil de travail.
+                if (($policy['mode'] ?? '') === 'redirect') {
+                    self::redirectToFallback($policy['key']);
+                    return;
+                }
                 self::respondPolicyDenied();
                 return;
             }
@@ -116,6 +124,45 @@ class Router
             $controller->$method($match['params']);
         } else {
             self::respondNotFound();
+        }
+    }
+
+    /**
+     * Redirige l'utilisateur vers la page de repli de son role.
+     *
+     * La cible est resolue par `UserPageAccessService::resolveFallbackTarget()`
+     * : elle ne peut donc JAMAIS etre une page bloquee.
+     *
+     * @param string $blockedPageKey La cle de page bloquee (pour le message).
+     */
+    private static function redirectToFallback(string $blockedPageKey): void
+    {
+        $target = self::resolveFallbackRedirectTarget();
+
+        $_SESSION['flash_error'] = 'Le tableau de bord n\'est pas accessible pour votre rôle.';
+
+        $protocol = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        header('Location: ' . $protocol . '://' . $host . $target);
+        exit;
+    }
+
+    /**
+     * La page de repli de l'utilisateur courant.
+     *
+     * Isolee de la redirection (qui fait un `exit`) pour rester testable.
+     *
+     * @return string Une URL interne (commencant par `/`).
+     */
+    public static function resolveFallbackRedirectTarget(): string
+    {
+        $userId = (int)($_SESSION['user_id'] ?? 0);
+
+        try {
+            return \App\Services\UserPageAccessService::resolveFallbackTarget($userId) ?? '/mon-profil';
+        } catch (\Throwable $e) {
+            error_log('[Router] resolveFallbackRedirectTarget error: ' . $e->getMessage());
+            return '/mon-profil';
         }
     }
 
