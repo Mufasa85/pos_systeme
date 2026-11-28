@@ -155,6 +155,36 @@ hôtel du rôle effectif (`/hotel/etages` pour la gouvernante,
 de travail, pas sur une page d'erreur. Les autres modules redirigent vers
 `/dashboard`.
 
+### Chargement du catalogue de la caisse
+
+Le catalogue de la caisse est chargé **par blocs de 2 000**
+(`GET /api/produits/page`), le 1er bloc avant l'affichage, la suite en
+arrière-plan pendant que le caissier travaille.
+
+| Élément              | Valeur                                                          |
+| -------------------- | --------------------------------------------------------------- |
+| Source de vérité     | `Product::getPage()` (plafond `Product::MAX_PAGE_SIZE` = 2 000) |
+| Client               | `posCart.loadProducts()` / `loadCatalogueChunk()` (`app.js`)     |
+| Noyau de rafraîchissement | `public/assets/js/catalogue-refresh-core.js` (pur, testé sans navigateur) |
+
+⚠️ **Après une facture, le catalogue n'est PLUS rechargé.** Avant, chaque
+validation relançait `loadProducts()` — donc 25 requêtes, 24 Mo et ≈ 10 s
+de latence à 50 000 produits (mesuré). Le serveur renvoie maintenant
+`produits_modifies` (l'état de stock des **seuls** produits vendus) dans la
+réponse de `POST /api/vente`, et le client l'applique **en place**
+(`posCart.refreshStockInMemory()`).
+
+Conséquences :
+- `loadProducts()` n'est plus appelé qu'au **chargement initial** et lors
+  de la **relecture de sécurité** (retour du focus de l'onglet, si le
+  rafraîchissement a échoué — drapeau `posCart.catalogueStale`) ;
+- le caissier **garde son filtre, sa recherche et sa page** après une vente ;
+- `Product::getStockSnapshotForProducts()` lit les colonnes **dénormalisées**
+  en **un seul** `SELECT` — ne jamais la remplacer par une boucle sur
+  `findById()` (4 requêtes de lots par produit).
+
+Cf. `docs/CAISSE_CHARGEMENT_CATALOGUE.md` § « Après une vente ».
+
 ### Pages bloquées par UTILISATEUR — `user_page_access`
 
 Couche **supplémentaire** : le `super_admin` peut retirer l'accès à une page à

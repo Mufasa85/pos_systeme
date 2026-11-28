@@ -661,6 +661,182 @@ class Product
         return $result;
     }
 
+    /**
+     * Recherche par lot les produits d'UNE BOUTIQUE précise, par code-barres.
+     *
+     * ⚠️ Pourquoi une variante scopée de `findIdsByBarcodes()` ?
+     *
+     *    `code_barres` porte un UNIQUE GLOBAL : un code-barres n'existe
+     *    qu'une fois dans tout le catalogue. Le lookup normal trouve donc
+     *    le produit même s'il appartient à une AUTRE boutique — et un
+     *    import « stock »oriented vers la boutique A ajouterait alors du
+     *    stock au produit de la boutique B.
+     *
+     *    Cette méthode ajoute le filtre `p.shop_id = :shop_id` : un
+     *    code-barres appartenant à une autre boutique est renvoyé comme
+     *    ABSENT (null), et l'appelant l'ignore.
+     *
+     *    La règle « boutique inactive = produit introuvable » de
+     *    `findIdsByBarcodes()` est CONSERVÉE.
+     *
+     * ⚠️ Le filtre de boutique est appliqué en PHP (comme celui
+     *    d'activité), pas dans le WHERE : le mettre dans le WHERE ferait
+     *    DISPARAÎTRE la ligne du résultat, et le map n'aurait pas
+     *    d'entrée pour ce code-barres — l'appelant ne pourrait pas
+     *    distinguer « absent de la boutique » de « inconnu ».
+     *
+     * @param array $barcodes Liste de code-barres (tels que saisis dans le fichier)
+     * @param int|null $shopId Boutique cible (null = pas de filtre de boutique)
+     * @return array<string,int|null> Map code-barres du fichier → id du produit (null = absent)
+     */
+    public function findIdsByBarcodesInShop(array $barcodes, ?int $shopId = null): array
+    {
+        $result = [];
+        if (empty($barcodes)) {
+            return $result;
+        }
+
+        // On déduplique en conservant l'ordre du premier passage : le map
+        // retourné doit contenir une entrée par code-barres SAISI.
+        $unique = [];
+        foreach ($barcodes as $bc) {
+            $bc = (string)$bc;
+            if ($bc !== '' && !array_key_exists($bc, $unique)) {
+                $unique[$bc] = true;
+            }
+        }
+        $unique = array_keys($unique);
+
+        // MySQL a une limite pratique de placeholders : on découpe par lots.
+        $chunkSize = 500;
+
+        foreach (array_chunk($unique, $chunkSize) as $chunk) {
+            // Un `SELECT ? AS cb` par code-barres : les placeholders sont
+            // positionnels, tous distincts, donc pas de HY093.
+            $selects = [];
+            foreach ($chunk as $i) {
+                $selects[] = 'SELECT ? AS cb';
+            }
+
+            $sql = 'SELECT q.cb AS queried, p.id AS id, p.shop_id AS shop_id, s.actif AS shop_actif
+                    FROM (' . implode(' UNION ALL ', $selects) . ') q
+                    LEFT JOIN produits p ON p.code_barres = q.cb
+                    LEFT JOIN shops s ON p.shop_id = s.id';
+
+            $stmt = $this->db->getConnection()->prepare($sql);
+            $stmt->execute(array_values($chunk));
+
+            foreach ($stmt->fetchAll() as $row) {
+                $isFound = $row['id'] !== null
+                    && ($row['shop_id'] === null || (int)$row['shop_actif'] === 1);
+
+                // ⚠️ Le filtre de boutique s'applique ICI, en PHP : un
+                //    produit d'une autre boutique est traité comme ABSENT.
+                if ($isFound && $shopId !== null && (int)$row['shop_id'] !== $shopId) {
+                    $isFound = false;
+                }
+
+                // La clé du map est le code-barres TEL QUE SAISI (colonne
+                // `queried`), pas celui stocké : ils peuvent différer.
+                $result[$row['queried']] = $isFound ? (int)$row['id'] : null;
+            }
+        }
+
+        // Tout code-barres non trouvé dans la base doit avoir une entrée
+        // explicite (null) : l'appelant distingue « absent » de « inconnu ».
+        foreach ($unique as $bc) {
+            if (!array_key_exists($bc, $result)) {
+                $result[$bc] = null;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Recherche par lot les produits d'UNE BOUTIQUE précise, par NOM.
+     *
+     * ⚠️ C'est le REPLI du mode « import de stocks » : un fichier
+     *    fournisseur peut ne pas porter de code-barres, seulement le nom
+     *    du produit.
+     *
+     *    La comparaison est faite par MySQL (collation
+     *    `utf8mb4_0900_ai_ci` → insensible à la casse ET aux accents) :
+     *    « Lait Frais 1L » et « lait frais 1l » sont le même produit. Un
+     *    tableau PHP ne reproduirait pas cette sémantique.
+     *
+     * ⚠️ Un nom qui correspond à PLUSIEURS produits de la boutique est
+     *    AMBIGU : la méthode renvoie `null` pour ce nom, et l'appelant
+     *    ignore la ligne plutôt que de deviner. Le rapport d'import dit
+     *    alors « nom ambigu ».
+     *
+     * @param array $names Liste de noms (tels que saisis dans le fichier)
+     * @param int|null $shopId Boutique cible (null = pas de filtre de boutique)
+     * @return array<string,int|null> Map nom du fichier → id du produit (null = absent ou ambigu)
+     */
+    public function findIdsByNamesInShop(array $names, ?int $shopId = null): array
+    {
+        $result = [];
+        if (empty($names)) {
+            return $result;
+        }
+
+        $unique = [];
+        foreach ($names as $n) {
+            $n = trim((string)$n);
+            if ($n !== '' && !array_key_exists($n, $unique)) {
+                $unique[$n] = true;
+            }
+        }
+        $unique = array_keys($unique);
+
+        $chunkSize = 500;
+
+        foreach (array_chunk($unique, $chunkSize) as $chunk) {
+            $selects = [];
+            foreach ($chunk as $i) {
+                $selects[] = 'SELECT ? AS n';
+            }
+
+            $sql = 'SELECT q.n AS queried, p.id AS id, p.shop_id AS shop_id, s.actif AS shop_actif
+                    FROM (' . implode(' UNION ALL ', $selects) . ') q
+                    LEFT JOIN produits p ON p.nom = q.n
+                    LEFT JOIN shops s ON p.shop_id = s.id';
+
+            $stmt = $this->db->getConnection()->prepare($sql);
+            $stmt->execute(array_values($chunk));
+
+            // ⚠️ On compte les correspondances PAR NOM : un nom qui touche
+            //    plusieurs produits est ambigu et doit être écarté.
+            $matches = [];
+            foreach ($stmt->fetchAll() as $row) {
+                $key = (string)$row['queried'];
+
+                if ($row['id'] === null) {
+                    continue;
+                }
+                if ($row['shop_id'] === null || (int)$row['shop_actif'] !== 1) {
+                    continue;   // boutique inactive = produit introuvable
+                }
+                if ($shopId !== null && (int)$row['shop_id'] !== $shopId) {
+                    continue;   // produit d'une autre boutique = introuvable
+                }
+
+                $matches[$key][] = (int)$row['id'];
+            }
+
+            foreach ($unique as $n) {
+                if (!array_key_exists($n, $result)) {
+                    $ids = $matches[$n] ?? [];
+                    // Ambiguïté : plus d'un produit pour ce nom.
+                    $result[$n] = (count($ids) === 1) ? $ids[0] : null;
+                }
+            }
+        }
+
+        return $result;
+    }
+
     public function findById($id)
     {
         // `t.groupe_taxe AS tax_groupe` : le groupe complet ("Groupe B") est
@@ -682,6 +858,82 @@ class Product
     public function findByImage($image)
     {
         return $this->db->fetch('SELECT id, shop_id, image FROM produits WHERE image = :image', [':image' => $image]);
+    }
+
+    /**
+     * L'état de stock de plusieurs produits, en UNE SEULE requête.
+     *
+     * ⚠️ Ne PAS remplacer par une boucle sur `findById()` : cette méthode
+     * appelle `enrichWithBatchInfo()`, qui fait 4 requêtes de lots par
+     * produit (total, available, nearest, batches). Sur 20 articles vendus,
+     * ce serait 80 requêtes — pire que le problème que cette méthode
+     * résout.
+     *
+     * Les colonnes lues sont les colonnes DÉNORMALISÉES
+     * (`produits.stock`, `produits.available_stock`,
+     * `produits.nearest_expiration_date`), maintenues à jour par
+     * `ProductBatch::recalculateProductStock()` après chaque
+     * `deductStock()` / `restoreStock()`. Les relire ici est donc correct :
+     * après une vente, elles reflètent l'état réel.
+     *
+     * Usage : après une vente, la caisse renvoie au client l'état de stock
+     * des SEULS produits vendus, pour qu'il mette son catalogue à jour en
+     * place — au lieu de retélécharger tout le catalogue (25 requêtes et
+     * 24 Mo à 50 000 produits, mesuré).
+     *
+     * @param array<int, int|string> $productIds
+     * @return array<int, array<string, mixed>> Indexé par id de produit.
+     *         Un id inexistant est ABSENT du tableau (pas de `null`).
+     */
+    public function getStockSnapshotForProducts(array $productIds): array
+    {
+        // Normalisation + déduplication. Un id non numérique, nul ou
+        // négatif est ignoré : il ne peut pas désigner un produit.
+        $ids = [];
+        foreach ($productIds as $rawId) {
+            if (!is_numeric($rawId)) {
+                continue;
+            }
+            $id = (int)$rawId;
+            if ($id > 0) {
+                $ids[$id] = $id;
+            }
+        }
+
+        // Aucun id valide → aucune requête. Le cas se présente à chaque
+        // vente de recharge (les recharges ne touchent pas au stock).
+        if (empty($ids)) {
+            return [];
+        }
+
+        $ids = array_values($ids);
+
+        // Les placeholders sont générés depuis le NOMBRE d'ids : aucune
+        // valeur de l'utilisateur n'entre dans la requête.
+        $placeholders = implode(', ', array_fill(0, count($ids), '?'));
+
+        $rows = $this->db->fetchAll(
+            "SELECT id, stock, available_stock, nearest_expiration_date
+             FROM produits
+             WHERE id IN ($placeholders)",
+            $ids
+        );
+
+        $snapshot = [];
+        foreach ($rows as $row) {
+            $id = (int)($row['id'] ?? 0);
+            if ($id <= 0) {
+                continue;
+            }
+            $snapshot[$id] = [
+                'id'                    => $id,
+                'stock'                 => (float)($row['stock'] ?? 0),
+                'available_stock'       => (float)($row['available_stock'] ?? 0),
+                'nearest_expiration_date' => $row['nearest_expiration_date'] ?? null,
+            ];
+        }
+
+        return $snapshot;
     }
 
     private function enrichWithBatchInfo($product)

@@ -791,9 +791,35 @@ compte orphelin.
 {
   "success": true,
   "numero_facture": "VEN-20260424-0001",
-  "vente_id": 1
+  "vente_id": 1,
+  "type_facture": "FV",
+  "should_negate": false,
+  "sejour_id": null,
+  "extra_imputed": false,
+  "produits_modifies": [
+    {
+      "id": 1,
+      "stock": 48,
+      "available_stock": 48,
+      "nearest_expiration_date": null
+    }
+  ]
 }
 ```
+
+> ⚠️ **`produits_modifies`** (ajouté le 2026-11-27) : l'état de stock des
+> **seuls** produits vendus, relu après le commit sur les colonnes
+> dénormalisées (`produits.stock`, `produits.available_stock`,
+> `produits.nearest_expiration_date`).
+>
+> Il permet à la caisse de **rafraîchir son catalogue en place** au lieu de
+> retélécharger tout le catalogue après chaque facture (25 requêtes,
+> 24 Mo, ≈ 10 s à 50 000 produits — mesuré ; désormais **0 requête**).
+> Cf. `docs/CAISSE_CHARGEMENT_CATALOGUE.md` § « Après une vente ».
+>
+> Le champ est **additif** (les champs existants ne changent pas) et
+> **vide pour les recharges** (`providerService`), qui ne touchent pas au
+> stock produits.
 
 **Note:** Cette route met à jour automatiquement le stock des produits vendus.
 

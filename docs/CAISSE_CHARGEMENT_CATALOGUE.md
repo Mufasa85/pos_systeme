@@ -108,6 +108,66 @@ insuffisant.
 
 ---
 
+## 5-bis. Après une vente : plus de rechargement du catalogue
+
+### Le symptôme
+
+Après chaque facture validée, la caisse retéléchargeait **TOUT** son
+catalogue. Le caissier attendait la retélécharge complète avant de pouvoir
+encaisser la vente suivante.
+
+### La cause
+
+`public/assets/js/app.js` → `confirmSale()` appelait `loadProducts()`,
+qui repart de zéro (`catalogueOffset = 0`, `allProducts = []`) et
+retélécharge tout le catalogue par blocs de 2 000.
+
+### Le coût (mesuré, 50 000 produits, base jetable)
+
+| | Rechargement complet | Rafraîchissement ciblé |
+|---|---|---|
+| Requêtes HTTP | **25** | **0** |
+| JSON transféré | **24,35 Mo** | **~3 Ko** |
+| Temps SQL | **7,99 s** | **0,54 ms** |
+| **Total par facture** | **≈ 10,0 s** | **≈ 0 s** |
+
+Le point clé : une vente de 20 articles ne modifie que **20 produits sur
+50 000 (0,04 %)**. Le rechargement complet retransmettait 99,96 % d'octets
+identiques.
+
+### Le correctif
+
+1. **Le serveur** renvoie dans la réponse de `POST /api/vente` le champ
+   `produits_modifies` : l'état de stock des **seuls** produits vendus
+   (`id`, `stock`, `available_stock`, `nearest_expiration_date`), relu en
+   **un seul** `SELECT` sur les colonnes dénormalisées
+   (`Product::getStockSnapshotForProducts()`).
+2. **Le client** applique ces valeurs **en place** sur le catalogue déjà
+   chargé (`posCart.refreshStockInMemory()`, cf.
+   `public/assets/js/catalogue-refresh-core.js`), puis re-rend **seule la
+   page affichée**.
+3. Le caissier **garde son filtre, sa recherche et sa page** — avant, chaque
+   facture les remettait à zéro.
+
+### La relecture de sécurité
+
+Si le rafraîchissement échoue (réseau coupé, serveur d'une version
+antérieure, vente refusée pour stock insuffisant), le catalogue est marqué
+« à relire » (`posCart.catalogueStale`) et rechargé **une seule fois**, au
+**retour du focus de l'onglet** — pas à chaque vente, et pas non plus en
+tâche de fond (25 requêtes pendant que le caissier travaille, c'est le même
+coût que la latence qu'on cherche à supprimer).
+
+### Ce qui n'a PAS changé
+
+- `/api/produits` (catalogue entier) et `/api/produits/page` (pagination) :
+  inchangés. Le client mobile Android consomme `/api/produits` (cf.
+  `docs/API_MOBILE.md`).
+- Le champ `produits_modifies` est **additif** : les champs existants de la
+  réponse de vente ne changent pas.
+
+---
+
 ## 6. Vérifications
 
 | Vérification | Résultat |

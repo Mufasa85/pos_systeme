@@ -387,6 +387,15 @@ const posCart = {
     // le premier bloc et la suite.
     catalogueBackgroundActive: false,
 
+    // Vrai quand le stock affiché peut être PERIMÉ : le rafraîchissement
+    // ciblé a échoué, le serveur ne renvoyait pas `produits_modifies`, ou
+    // une vente a été refusée pour stock insuffisant.
+    //
+    // On ne recharge PAS tout le catalogue à chaque vente (25 requêtes,
+    // 24 Mo, ~10 s à 50 000 produits — mesuré) : on le recharge UNE fois,
+    // au retour du focus de l'onglet (cf. `scheduleStaleCatalogueReload()`).
+    catalogueStale: false,
+
     init() {
         if ($('#category-filter')) {
             $('#category-filter').addEventListener('change', (e) => {
@@ -402,6 +411,28 @@ const posCart = {
                 this.loadProducts();
             }
         }
+
+        // ── Relecture du catalogue au retour du focus ────────────────
+        // ⚠️ Le catalogue n'est PLUS rechargé après chaque facture : seul
+        // le stock des produits vendus est mis à jour, en place (cf.
+        // `refreshStockInMemory()`).
+        //
+        // Mais si ce rafraîchissement a échoué (réseau coupé, serveur d'une
+        // version antérieure, vente refusée pour stock insuffisant), le
+        // stock affiché peut être périmé. On NE recharge pas tout à chaque
+        // vente (cela coûterait ≈ 10 s à 50 000 produits) : on attend le
+        // retour au focus de l'onglet, où le caissier est susceptible de
+        // relancer une vente.
+        //
+        // ⚠️ `header.php` a son propre listener `visibilitychange` (pour la
+        // réhydratation de la boutique) : les deux sont indépendants.
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) return;
+            if (!this.catalogueStale) return;
+            if (this.catalogueLoading) return; // un chargement est déjà en cours
+            this.catalogueStale = false;
+            this.loadProducts();
+        });
 
         if ($('#product-search')) {
             $('#product-search').addEventListener('input', (e) => {
@@ -546,6 +577,93 @@ const posCart = {
             this.hideCatalogueLoader();
             if ($('#products-grid')) $('#products-grid').innerHTML = '<div class="empty-state">Erreur de chargement</div>';
         }
+    },
+
+    /**
+     * Met à jour le stock des produits vendus, EN PLACE.
+     *
+     * ⚠️ C'est le remplacement du rechargement COMPLET du catalogue après
+     * chaque facture. Avant, `confirmSale()` appelait `loadProducts()`,
+     * qui repartait de zéro et retéléchargeait tout le catalogue par blocs
+     * de 2 000 : 25 requêtes, 24 Mo et ≈ 10 s de latence à 50 000
+     * produits (mesuré, base jetable).
+     *
+     * Le serveur renvoie dans sa réponse de vente (`produits_modifies`)
+     * l'état de stock des SEULS produits vendus : on l'applique ici, sans
+     * requête, et le caissier garde son filtre, sa recherche et sa page.
+     *
+     * @param {Array<{id:number, stock:number, available_stock:number}>} rows
+     *   Lignes `produits_modifies` de la réponse de vente.
+     * @returns {number} Le nombre de produits effectivement mis à jour.
+     */
+    refreshStockInMemory(rows) {
+        if (!Array.isArray(rows) || rows.length === 0) {
+            // Rien à rafraîchir : on ne touche à rien (et le catalogue
+            // reste chargé, ce qui est le but).
+            return 0;
+        }
+
+        // Le noyau pur (testable sans navigateur) porte la logique.
+        // cf. public/assets/js/catalogue-refresh-core.js
+        const core = (typeof window !== 'undefined' && window.CatalogueRefreshCore)
+            ? window.CatalogueRefreshCore
+            : null;
+
+        let updated = 0;
+        if (core) {
+            updated = core.refreshStockInMemory(
+                this.allProducts,
+                this.filteredProducts,
+                rows
+            );
+        } else {
+            // Repli : le noyau n'est pas chargé (script manquant). On applique
+            // la mise à jour directement — mieux vaut un stock à jour qu'un
+            // stock faux.
+            console.warn('CatalogueRefreshCore absent : mise à jour du stock en repli.');
+            const map = new Map();
+            rows.forEach(r => {
+                if (r && r.id) map.set(parseInt(r.id, 10), r);
+            });
+            const apply = (list) => {
+                (list || []).forEach(p => {
+                    if (!p) return;
+                    const row = map.get(parseInt(p.id, 10));
+                    if (!row) return;
+                    p.stock = Number(row.stock) || 0;
+                    p.available_stock = Number(row.available_stock) || 0;
+                    updated++;
+                });
+            };
+            apply(this.allProducts);
+            apply(this.filteredProducts);
+        }
+
+        if (updated > 0) {
+            // On re-rend la page AFFICHÉE pour que le badge « Rupture » /
+            // « Périmé » suive immédiatement. `renderProducts()` conserve
+            // `currentPage` et le filtre courant.
+            this.renderProducts(this.filteredProducts.length ? this.filteredProducts : this.allProducts);
+        }
+
+        return updated;
+    },
+
+    /**
+     * Marque le catalogue comme « à relire ».
+     *
+     * ⚠️ Cette méthode ne recharge RIEN tout de suite : le rechargement
+     * complet coûte 25 requêtes et ≈ 10 s à 50 000 produits — exactement
+     * le problème qu'on corrige. La relecture se fait au RETOUR DU FOCUS de
+     * l'onglet (cf. le listener `visibilitychange` dans `init()`), donc une
+     * seule fois et au moment où ça ne bloque pas le caissier.
+     *
+     * On ne pré-charge PAS non plus en tâche de fond : 25 requêtes en
+     * arrière-plan pendant que le caissier travaille, c'est le même coût
+     * que la latence qu'on cherche à supprimer.
+     */
+    scheduleStaleCatalogueReload() {
+        this.catalogueStale = true;
     },
 
     /**
@@ -2505,9 +2623,24 @@ const posCart = {
             // Reinitialiser le bouton
             $('#confirm-sale').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg> Valider la facture';
 
-            // Vider le panier et rafraichir les produits
+            // Vider le panier et rafraîchir le stock des produits vendus.
+            //
+            // ⚠️ On ne recharge PLUS tout le catalogue ici : à 50 000
+            // produits, cela faisait 25 requêtes, 24 Mo et ≈ 10 s de
+            // latence À CHAQUE FACTURE (mesuré). Le serveur renvoie
+            // `produits_modifies` (l'état de stock des seuls produits
+            // vendus) : on l'applique en place.
+            //
+            // Le caissier garde ainsi son filtre, sa recherche et sa page.
             this.clearCart();
-            this.loadProducts();
+            if (Array.isArray(saleData.produits_modifies) && saleData.produits_modifies.length > 0) {
+                this.refreshStockInMemory(saleData.produits_modifies);
+            } else {
+                // Le serveur n'a rien renvoyé (version antérieure, ou vente
+                // de recharge) : le stock affiché peut être périmé → on
+                // programme UNE relecture au retour du focus.
+                this.scheduleStaleCatalogueReload();
+            }
             window._currentReceiptMetadata = {
                 phone: acheteurNumero,
                 invoiceNumber: saleData.numero_facture,
@@ -4036,8 +4169,17 @@ async function imputeCartToSejour(sejour, onDone) {
                 // stock affiché dans la caisse soit à jour.
                 if (data && data.error === 'stock_insuffisant') {
                     showCaisseToast('Stock insuffisant — ' + msg, 'error');
-                    if (posCart && typeof posCart.loadProducts === 'function') {
-                        posCart.loadProducts();
+                    // ⚠️ Pas de rechargement COMPLET du catalogue ici : la
+                    // vente a été REFUSÉE, donc le stock n'a pas bougé.
+                    // Le rechargement ne servirait qu'à gonfler le compteur
+                    // de requêtes — et il coûterait ≈ 10 s à 50 000 produits.
+                    //
+                    // En revanche, le stock affiché peut être différent de
+                    // celui du serveur (autre poste a vendu) : on marque le
+                    // catalogue « à relire », et la relecture se fera AU
+                    // RETOUR DU FOCUS de l'onglet (une seule fois).
+                    if (posCart && typeof posCart.scheduleStaleCatalogueReload === 'function') {
+                        posCart.scheduleStaleCatalogueReload();
                     }
                 } else {
                     showCaisseToast('Erreur : ' + msg, 'error');

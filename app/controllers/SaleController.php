@@ -317,6 +317,16 @@ class SaleController extends Controller
             // ⚠️ `$isRecharge` est déjà calculé plus haut (garde d'accès POS) :
             // on ne le redéfinit pas ici pour garder une source de vérité unique.
 
+            // ── Produits vendus (pour le rafraîchissement ciblé) ─────────────
+            // La caisse ne recharge plus TOUT son catalogue après une vente
+            // (25 requêtes / 24 Mo / ~10 s à 50 000 produits, mesuré) : le
+            // serveur lui renvoie l'état de stock des SEULS produits vendus,
+            // et elle met son catalogue à jour en place.
+            //
+            // ⚠️ Les RECHARGES ne touchent pas au stock produits : pour
+            // elles, la liste reste VIDE (cf. §1.4 du plan).
+            $produitsVendus = [];
+
             if (!$isRecharge) {
                 foreach ($data['articles'] as $item) {
                     $produitId = $item['produit_id'] ?? 0;
@@ -338,6 +348,10 @@ class SaleController extends Controller
                         $this->status(400)->json(['error' => 'Produit introuvable: ' . $item['produit_id']]);
                         return;
                     }
+
+                    // On retient les ids vendus : leur stock sera relu en
+                    // un seul SELECT après le commit (cf. plus bas).
+                    $produitsVendus[(int)$produitId] = (int)$produitId;
 
                     if ($quantite > 0) {
                         if (!$batchModel->hasEnoughStock($produitId, $quantite)) {
@@ -478,6 +492,34 @@ class SaleController extends Controller
                 'brouillon_id' => $brouillonId > 0 ? $brouillonId : null,
             ]);
 
+            // ── Rafraîchissement ciblé du catalogue (caisse) ───────────────
+            // On renvoie l'état de stock des SEULS produits vendus, relu
+            // en UN SEUL SELECT sur les colonnes dénormalisées.
+            //
+            // ⚠️ C'est fait APRÈS le commit() : c'est à ce moment que
+            // `recalculateProductStock()` a fini de mettre `produits.stock`
+            // et `produits.available_stock` à jour. Avant le commit, le
+            // snapshot exposerait un état incohérent.
+            //
+            // Le client s'en sert pour mettre son catalogue à jour EN PLACE
+            // (cf. `refreshStockInMemory()` dans app.js) au lieu de
+            // retélécharger tout le catalogue.
+            $produitsModifies = [];
+            if (!empty($produitsVendus)) {
+                try {
+                    $snapshot = $productModel->getStockSnapshotForProducts(array_values($produitsVendus));
+                    // On renvoie une LISTE (et non une map indexée par id) :
+                    // c'est ce que le client parcourt.
+                    $produitsModifies = array_values($snapshot);
+                } catch (\Throwable $e) {
+                    // Un échec ici ne doit JAMAIS faire échouer la vente :
+                    // la facture est émise, le stock est déduit. Le client
+                    // marquera son catalogue comme « à relire ».
+                    error_log('[SaleController] getStockSnapshotForProducts error: ' . $e->getMessage());
+                    $produitsModifies = [];
+                }
+            }
+
             $this->json([
                 'success' => true,
                 'numero_facture' => $invoiceNum,
@@ -487,6 +529,10 @@ class SaleController extends Controller
                 // Champs spécifiques au pont hôtel (null si pas d'imputation)
                 'sejour_id' => $sejourId,
                 'extra_imputed' => $sejourId !== null,
+                // État de stock des produits vendus — permet à la caisse de
+                // rafraîchir son catalogue CIBLÉ après la vente.
+                // Vide pour les recharges (elles ne touchent pas au stock).
+                'produits_modifies' => $produitsModifies,
             ]);
         } catch (\Exception $e) {
             $db->rollBack();
