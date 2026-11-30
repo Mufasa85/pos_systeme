@@ -6,6 +6,7 @@ use App\Exceptions\DgiReportException;
 use App\Models\DgiZReport;
 use App\Models\Shop;
 use App\Services\DgiReportService;
+use App\Services\ReportExcelExportService;
 use App\Services\ReportService;
 
 class ReportController extends Controller
@@ -494,25 +495,8 @@ class ReportController extends Controller
 
         // Le provider distingue le X du Z via le paramètre `rapport=` :
         // on le déduit du type de rapport interne.
-        $providerReportType = $reportType === 'Z_DGI'
-            ? DgiReportService::REPORT_TYPE_Z
-            : DgiReportService::REPORT_TYPE_X;
-
-        // Périmètre agrégé (« Toutes les boutiques ») : le provider
-        // agrège lui-même les données de toutes les boutiques gérées.
-        $isAggregate = !empty($shop['aggregate']);
-
         try {
-            $report = $this->dgiReportService->getReport(
-                (string)$shop['isf'],
-                $periodStart,
-                $periodEnd,
-                $types,
-                null,
-                null,
-                $providerReportType,
-                $isAggregate
-            );
+            $report = $this->requestDgiReport($shop, $periodStart, $periodEnd, $reportType, $types);
         } catch (DgiReportException $e) {
             $this->respondDgiError([
                 'success' => false,
@@ -529,6 +513,190 @@ class ReportController extends Controller
                 ? 'Agrégat DGI de la période à clôturer affiché. Aucune clôture n\'a été effectuée.'
                 : 'Rapport DGI affiché.',
         ]);
+    }
+
+    /**
+     * Appel provider mutualisé (affichage + export).
+     *
+     * Factorise le bloc commun à `respondWithDgiReport()` et aux actions
+     * d'export Excel : le provider distingue le X du Z via le paramètre
+     * `rapport=`, et le périmètre agrégé via `super_admin=true`.
+     *
+     * @throws \App\Exceptions\DgiReportException
+     */
+    private function requestDgiReport(
+        array $shop,
+        string $periodStart,
+        string $periodEnd,
+        string $reportType,
+        array $types
+    ): array {
+        // Le provider distingue le X du Z via le paramètre `rapport=` :
+        // on le déduit du type de rapport interne.
+        $providerReportType = $reportType === 'Z_DGI'
+            ? DgiReportService::REPORT_TYPE_Z
+            : DgiReportService::REPORT_TYPE_X;
+
+        // Périmètre agrégé (« Toutes les boutiques ») : le provider
+        // agrège lui-même les données de toutes les boutiques gérées.
+        $isAggregate = !empty($shop['aggregate']);
+
+        return $this->dgiReportService->getReport(
+            (string)$shop['isf'],
+            $periodStart,
+            $periodEnd,
+            $types,
+            null,
+            null,
+            $providerReportType,
+            $isAggregate
+        );
+    }
+
+    // ── EXPORT EXCEL (.xlsx) ──────────────────────────────────────
+
+    // GET /api/reports/export/x?from=YYYY-MM-DD&to=YYYY-MM-DD&shop_id=
+    //
+    // Export Excel du rapport X DGI : mêmes données et même périmètre que
+    // l'affichage (`GET /api/reports/dgi/x`), mais dans un fichier.
+    public function exportDgiX()
+    {
+        if (!$this->requireAdmin()) {
+            return;
+        }
+
+        $from = (string)($_GET['from'] ?? date('Y-m-d'));
+        $to = (string)($_GET['to'] ?? date('Y-m-d'));
+        if (!$this->isValidDate($from) || !$this->isValidDate($to)) {
+            $this->status(400)->json([
+                'success' => false,
+                'code' => 'dgi_report_invalid_date',
+                'message' => 'Dates invalides. Utilisez le format YYYY-MM-DD.',
+            ]);
+            return;
+        }
+        if ($from > $to) {
+            $this->status(400)->json([
+                'success' => false,
+                'code' => 'dgi_report_invalid_period',
+                'message' => 'La date de debut doit preceder la date de fin.',
+            ]);
+            return;
+        }
+
+        [$shop, $error] = $this->resolveDgiScope();
+        if ($error !== null) {
+            $this->respondDgiError($error);
+            return;
+        }
+
+        $types = $this->resolveDgiTypes();
+        if ($types === null) {
+            return;
+        }
+
+        $periodStart = $from . ' 00:00:00';
+        $periodEnd = $to . ' 23:59:59';
+
+        // La DGI peut mettre du temps à répondre : on désactive la limite
+        // d'exécution de PHP, sinon la requête serait interrompue à 30 s.
+        @set_time_limit(0);
+
+        try {
+            $report = $this->requestDgiReport($shop, $periodStart, $periodEnd, 'X_DGI', $types);
+        } catch (DgiReportException $e) {
+            $this->respondDgiError([
+                'success' => false,
+                'code' => $e->getErrorCode(),
+                'message' => $e->getMessage(),
+            ], $e->getHttpStatus());
+            return;
+        }
+
+        $payload = $this->buildDgiPayload($shop, $periodStart, $periodEnd, 'X_DGI', $report);
+
+        (new ReportExcelExportService())->exportDgi($payload, 'X');
+    }
+
+    // GET /api/reports/export/z?shop_id=
+    //
+    // Export Excel de la période Z à clôturer : consultation en lecture
+    // seule, exactement comme `GET /api/reports/dgi/z`.
+    public function exportDgiZ()
+    {
+        if (!$this->requireAdmin()) {
+            return;
+        }
+
+        [$shop, $error] = $this->resolveDgiScope();
+        if ($error !== null) {
+            $this->respondDgiError($error);
+            return;
+        }
+
+        if (!empty($shop['aggregate'])) {
+            [$periodStart, $periodEnd] = $this->resolveDgiAggregateZPeriod();
+        } else {
+            [$periodStart, $periodEnd] = $this->resolveDgiZPeriod((int)$shop['id']);
+        }
+
+        $types = $this->resolveDgiTypes();
+        if ($types === null) {
+            return;
+        }
+
+        @set_time_limit(0);
+
+        try {
+            $report = $this->requestDgiReport($shop, $periodStart, $periodEnd, 'Z_DGI', $types);
+        } catch (DgiReportException $e) {
+            $this->respondDgiError([
+                'success' => false,
+                'code' => $e->getErrorCode(),
+                'message' => $e->getMessage(),
+            ], $e->getHttpStatus());
+            return;
+        }
+
+        $payload = $this->buildDgiPayload($shop, $periodStart, $periodEnd, 'Z_DGI', $report);
+
+        (new ReportExcelExportService())->exportDgi($payload, 'Z');
+    }
+
+    // GET /api/reports/export/a?shop_id=
+    //
+    // Export Excel de l'A-rapport.
+    //
+    // ⚠️ L'export ne clôture RIEN : il relit la période du DERNIER
+    // A-rapport enregistré. Régénérer l'A-rapport créerait un rapport
+    // supplémentaire et clôturerait une seconde période (donc compterait
+    // les mêmes ventes deux fois).
+    public function exportA()
+    {
+        if (!$this->requireAdmin()) {
+            return;
+        }
+
+        $shopId = $this->resolveShopId();
+        if ($this->isSuperAdmin() && $shopId === null) {
+            $this->status(400)->json([
+                'success' => false,
+                'message' => 'Veuillez sélectionner une boutique pour exporter l\'A-rapport.',
+            ]);
+            return;
+        }
+
+        $payload = $this->reportService->buildLastAReportPayload($shopId);
+        if ($payload === null) {
+            $this->status(404)->json([
+                'success' => false,
+                'message' => 'Aucun A-rapport n\'a encore été généré pour cette boutique. '
+                    . 'Générez d\'abord l\'A-rapport.',
+            ]);
+            return;
+        }
+
+        (new ReportExcelExportService())->exportA($payload);
     }
 
     /**

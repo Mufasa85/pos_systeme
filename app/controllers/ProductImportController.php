@@ -146,7 +146,13 @@ class ProductImportController extends Controller
         }
 
         $options = [
-            'mode' => ($_POST['mode'] ?? 'create') === 'update' ? 'update' : 'create',
+            // ⚠️ Trois modes : `create`, `update` et `stock`.
+            //    `stock` = import de stocks : le fichier ne porte que
+            //    `code_barres` + `stock`, et AUCUNE donnée du catalogue
+            //    n'est lue ni écrite (ni nom, ni prix, ni catégorie).
+            'mode' => in_array($_POST['mode'] ?? '', ProductImportService::IMPORT_MODES, true)
+                ? (string)$_POST['mode']
+                : 'create',
             'create_categories' => !empty($_POST['create_categories']),
             'category_id' => (int)($_POST['category_id'] ?? 0),
             'taxe_id' => (int)($_POST['tax_id'] ?? 0),
@@ -187,6 +193,8 @@ class ProductImportController extends Controller
             'mis_a_jour' => $result['summary']['updated'],
             'ignores' => $result['summary']['skipped'],
             'erreurs' => $result['summary']['errors'],
+            'stock_ajoute' => $result['summary']['stock_added'] ?? 0,
+            'quantite_ajoutee' => $result['summary']['stock_quantity'] ?? 0,
         ]);
 
         $this->json([
@@ -294,6 +302,8 @@ class ProductImportController extends Controller
                 'mis_a_jour' => $state['summary']['updated'] ?? 0,
                 'ignores' => $state['summary']['skipped'] ?? 0,
                 'erreurs' => $state['summary']['errors'] ?? 0,
+                'stock_ajoute' => $state['summary']['stock_added'] ?? 0,
+                'quantite_ajoutee' => $state['summary']['stock_quantity'] ?? 0,
                 'par_blocs' => true,
             ]);
         } else {
@@ -573,11 +583,16 @@ class ProductImportController extends Controller
 
     /**
      * Additionne deux résumés d'import (compteurs).
+     *
+     * ⚠️ La liste des compteurs doit inclure `stock_added` et
+     *    `stock_quantity` (mode `stock`) : sans eux, l'import par blocs
+     *    perdrait le cumul des quantités ajoutées — le résumé final
+     *    afficherait 0 alors que l'import a bien fonctionné.
      */
     private function mergeSummaries(array $a, array $b): array
     {
         $merged = $a;
-        foreach (['total', 'created', 'updated', 'skipped', 'errors', 'categories_created'] as $key) {
+        foreach (['total', 'created', 'updated', 'skipped', 'errors', 'categories_created', 'stock_added', 'stock_quantity'] as $key) {
             $merged[$key] = (int)($a[$key] ?? 0) + (int)($b[$key] ?? 0);
         }
 
@@ -586,6 +601,10 @@ class ProductImportController extends Controller
 
     /**
      * Télécharge le fichier modèle (.xlsx) à remplir.
+     *
+     * ⚠️ `?type=stock` renvoie le modèle de l'IMPORT DE STOCKS (2
+     *    colonnes utiles au réapprovisionnement) au lieu du modèle
+     *    produits complet.
      */
     public function template()
     {
@@ -594,7 +613,14 @@ class ProductImportController extends Controller
         }
 
         try {
-            (new ProductImportService())->sendTemplate();
+            $service = new ProductImportService();
+
+            if (($_GET['type'] ?? '') === 'stock') {
+                $service->sendStockTemplate();
+                return;
+            }
+
+            $service->sendTemplate();
         } catch (\Throwable $e) {
             error_log('ProductImportController::template error: ' . $e->getMessage());
             $this->status(500)->json(['error' => 'Génération du modèle impossible']);
