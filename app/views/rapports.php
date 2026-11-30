@@ -125,6 +125,56 @@
     </section>
   <?php endif; ?>
 
+  <?php if (isset($_SESSION['role']) && in_array($_SESSION['role'], ['admin', 'super_admin'], true)): ?>
+    <!-- Export Excel : les 3 exports regroupés sur une seule ligne -->
+    <section id="rpt-export-panel" class="rpt-export-panel">
+      <div class="rpt-export-head">
+        <div class="rpt-export-icon">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+        </div>
+        <div>
+          <h3>Export Excel</h3>
+          <p>Télécharger le rapport affiché au format .xlsx</p>
+        </div>
+      </div>
+
+      <div class="rpt-export-actions">
+        <button type="button" id="btn-export-dgi-x" class="rpt-btn-export">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="18" y1="20" x2="18" y2="10"></line>
+            <line x1="12" y1="20" x2="12" y2="4"></line>
+            <line x1="6" y1="20" x2="6" y2="14"></line>
+          </svg>
+          Rapport X DGI
+        </button>
+        <button type="button" id="btn-export-dgi-z" class="rpt-btn-export">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+          </svg>
+          Période Z DGI
+        </button>
+        <button type="button" id="btn-export-a-report" class="rpt-btn-export">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+          A-rapport
+        </button>
+      </div>
+
+      <div class="rpt-export-note">
+        L'export A-rapport relit le dernier A-rapport enregistré : il ne clôture
+        aucune période. Le X utilise la période affichée ci-dessus.
+      </div>
+    </section>
+  <?php endif; ?>
+
   <!-- Report Content -->
   <div id="report-content" class="rpt-content-area">
     <div class="rpt-empty-state">
@@ -307,6 +357,109 @@
   .rpt-card-warning .rpt-card-icon {
     background: linear-gradient(135deg, #f59e0b, #d97706);
     box-shadow: 0 4px 10px rgba(245, 158, 11, 0.25);
+  }
+
+  /* ── Panneau « Export Excel » ──────────────────── */
+  .rpt-export-panel {
+    margin: 0 24px 20px;
+    border: 1px solid rgba(14, 165, 233, 0.22);
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.05), var(--card));
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .rpt-export-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .rpt-export-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    background: linear-gradient(135deg, #0ea5e9, #0369a1);
+    flex-shrink: 0;
+  }
+
+  .rpt-export-head h3 {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 700;
+  }
+
+  .rpt-export-head p {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: 0.78rem;
+  }
+
+  /* Les 3 boutons d'export sont alignés sur UNE SEULE ligne : ils ont
+     la même hauteur, le même padding et le même gap. */
+  .rpt-export-actions {
+    display: flex;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 16px 20px;
+    flex-wrap: wrap;
+  }
+
+  .rpt-btn-export {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-width: 170px;
+    min-height: 40px;
+    padding: 0 16px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    color: var(--foreground);
+    font: inherit;
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+
+  .rpt-btn-export svg {
+    flex: 0 0 auto;
+  }
+
+  .rpt-btn-export:hover {
+    border-color: #0ea5e9;
+    color: #0369a1;
+    background: rgba(14, 165, 233, 0.05);
+  }
+
+  .rpt-btn-export:focus-visible {
+    outline: 2px solid #0ea5e9;
+    outline-offset: 2px;
+  }
+
+  .rpt-btn-export:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+    filter: none;
+  }
+
+  .rpt-export-note {
+    padding: 10px 20px 12px;
+    border-top: 1px dashed var(--border);
+    color: var(--muted);
+    font-size: 0.74rem;
+    line-height: 1.45;
   }
 
   .rpt-card-body {
@@ -997,6 +1150,22 @@
     .rpt-btn-dgi-secondary,
     .rpt-btn-dgi-danger {
       width: 100%;
+    }
+
+    .rpt-export-panel {
+      margin-left: 12px;
+      margin-right: 12px;
+    }
+
+    /* Sur mobile, les 3 boutons d'export s'empilent : ils restent
+       alignés (même largeur) plutôt que de déborder. */
+    .rpt-export-actions {
+      flex-direction: column;
+    }
+
+    .rpt-btn-export {
+      width: 100%;
+      min-width: 0;
     }
   }
 </style>

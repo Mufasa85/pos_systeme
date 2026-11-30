@@ -265,42 +265,53 @@
                 <h4 class="pi-section-title"><?= ($_SESSION['role'] ?? '') === 'super_admin' ? '3' : '2' ?>. Options</h4>
 
                 <div class="pi-field">
-                  <label for="product-import-mode">Si le produit existe déjà</label>
-                  <select id="product-import-mode">
-                    <option value="create">Ignorer (conserver le produit existant)</option>
-                    <option value="update">Mettre à jour (écrase les données)</option>
+                  <label for="product-import-mode">Type d'import</label>
+                  <select id="product-import-mode" onchange="onProductImportModeChanged()">
+                    <option value="create">Créer les nouveaux produits (ignorer les existants)</option>
+                    <option value="update">Mettre à jour les produits existants (remplace le stock)</option>
+                    <option value="stock">Stocks uniquement (ajoute au stock, ne touche à rien d'autre)</option>
                   </select>
+                  <small class="pi-hint" id="product-import-mode-hint">
+                    Les produits déjà au catalogue sont laissés tels quels.
+                  </small>
                 </div>
 
-                <div class="pi-field">
-                  <label for="product-import-default-category">Catégorie par défaut</label>
-                  <select id="product-import-default-category">
-                    <option value="">Aucune</option>
-                    <?php foreach ($categories as $cat): ?>
-                      <option value="<?= (int)$cat['id'] ?>"><?= htmlspecialchars($cat['category']) ?></option>
-                    <?php endforeach; ?>
-                  </select>
-                  <small class="pi-hint">Appliquée si la colonne « categorie » est vide.</small>
-                </div>
+                <!--
+                ⚠️ Options propres aux modes produits : masquées en mode
+                « stock », où le catalogue n'est pas modifié du tout (ni
+                nom, ni prix, ni catégorie, ni taxe).
+                -->
+                <div id="product-import-product-options">
+                  <div class="pi-field">
+                    <label for="product-import-default-category">Catégorie par défaut</label>
+                    <select id="product-import-default-category">
+                      <option value="">Aucune</option>
+                      <?php foreach ($categories as $cat): ?>
+                        <option value="<?= (int)$cat['id'] ?>"><?= htmlspecialchars($cat['category']) ?></option>
+                      <?php endforeach; ?>
+                    </select>
+                    <small class="pi-hint">Appliquée si la colonne « categorie » est vide.</small>
+                  </div>
 
-                <div class="pi-field">
-                  <label for="product-import-default-tax">Taxe par défaut</label>
-                  <select id="product-import-default-tax">
-                    <option value="">Groupe A (exonéré)</option>
-                    <?php foreach ($taxes ?? [] as $tax): ?>
-                      <option value="<?= (int)$tax['id'] ?>"><?= htmlspecialchars($tax['groupe_taxe']) ?> - <?= htmlspecialchars($tax['etiquette']) ?> (<?= $tax['taux'] ?>%)</option>
-                    <?php endforeach; ?>
-                  </select>
-                  <small class="pi-hint">Appliquée si la colonne « taxe » est vide.</small>
-                </div>
+                  <div class="pi-field">
+                    <label for="product-import-default-tax">Taxe par défaut</label>
+                    <select id="product-import-default-tax">
+                      <option value="">Groupe A (exonéré)</option>
+                      <?php foreach ($taxes ?? [] as $tax): ?>
+                        <option value="<?= (int)$tax['id'] ?>"><?= htmlspecialchars($tax['groupe_taxe']) ?> - <?= htmlspecialchars($tax['etiquette']) ?> (<?= $tax['taux'] ?>%)</option>
+                      <?php endforeach; ?>
+                    </select>
+                    <small class="pi-hint">Appliquée si la colonne « taxe » est vide.</small>
+                  </div>
 
-                <label class="pi-check">
-                  <input type="checkbox" id="product-import-create-categories">
-                  <span>Créer automatiquement les catégories absentes</span>
-                </label>
+                  <label class="pi-check">
+                    <input type="checkbox" id="product-import-create-categories">
+                    <span>Créer automatiquement les catégories absentes</span>
+                  </label>
+                </div>
               </div>
 
-              <div class="pi-columns">
+              <div class="pi-columns" id="product-import-columns">
                 <strong>Colonnes attendues</strong>
                 <code>code_barres</code>, <code>nom</code>, <code>categorie</code>, <code>prix</code>,
                 <code>stock</code>, <code>stock_minimum</code>, <code>taxe</code>, <code>product_type</code>,
@@ -311,11 +322,20 @@
 
               <button type="button" class="btn btn-ghost btn-small pi-template-btn" onclick="downloadProductImportTemplate()">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <path d="M21 15v4a2 2 2 0 0 1-2 2H5a2 2 2 0 0 1-2-2v-4"></path>
                   <polyline points="7 10 12 15 17 10"></polyline>
                   <line x1="12" y1="15" x2="12" y2="3"></line>
                 </svg>
                 Télécharger le modèle
+              </button>
+
+              <button type="button" class="btn btn-ghost btn-small pi-template-btn" id="product-import-stock-template-btn" onclick="downloadProductStockTemplate()" style="display:none;margin-top:0.5rem;">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M21 15v4a2 2 2 0 0 1-2 2H5a2 2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="7 10 12 15 17 10"></polyline>
+                  <line x1="12" y1="15" x2="12" y2="3"></line>
+                </svg>
+                Télécharger le modèle STOCKS
               </button>
             </div>
 
