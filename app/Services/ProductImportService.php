@@ -73,6 +73,40 @@ class ProductImportService
     /** Types de service acceptés (colonne ENUM `produits.prod_service`). */
     private const PROD_SERVICES = ['BIE', 'SER', 'TAX'];
 
+    /**
+     * Modes d'import acceptés.
+     *
+     * - `create` : on crée le produit, on ignore ceux qui existent déjà ;
+     * - `update` : on écrase les données du produit existant ;
+     * - `stock`  : on ne touche qu'au STOCK (entrée de marchandise) —
+     *              ni le nom, ni le prix, ni la catégorie, ni la taxe.
+     *
+     * ⚠️ Le mode `stock` est le mode du réapprovisionnement : le fichier
+     *    ne porte que `code_barres` + `stock`. Les autres colonnes du
+     *    produit ne sont JAMAIS lues dans ce mode.
+     */
+    public const IMPORT_MODES = ['create', 'update', 'stock'];
+
+    /**
+     * Préfixe du `batch_number` des lots créés par un import de stock.
+     *
+     * ⚠️ Le tag rend le lot identifiable dans la page des lots ET
+     *    traçable : « ce lot vient d'un import du 28/11/2026 ».
+     */
+    public const IMPORT_BATCH_PREFIX = 'IMPORT-';
+
+    /**
+     * Le `batch_number` du jour (ex. « IMPORT-2026-11-28 »).
+     *
+     * ⚠️ Une seule valeur par import : tous les lots d'un même import
+     *    portent le MÊME tag, c'est ce qui permet de retrouver d'un coup
+     *    d'œil tous les lots d'une opération.
+     */
+    private function importBatchNumber(): string
+    {
+        return self::IMPORT_BATCH_PREFIX . date('Y-m-d');
+    }
+
     /** Nombre max de lignes retournées à l'interface (le reste est compté). */
     private const MAX_REPORTED_ROWS = 200;
 
@@ -183,7 +217,10 @@ class ProductImportService
             ];
         }
 
-        $mode = ($options['mode'] ?? 'create') === 'update' ? 'update' : 'create';
+        $mode = (string)($options['mode'] ?? 'create');
+        if (!in_array($mode, self::IMPORT_MODES, true)) {
+            $mode = 'create';
+        }
         $createCategories = !empty($options['create_categories']);
         $defaultCategoryId = isset($options['category_id']) ? (int)$options['category_id'] : 0;
         $defaultTaxId = isset($options['tax_id']) ? (int)$options['tax_id'] : 0;
@@ -192,6 +229,32 @@ class ProductImportService
         $limit  = (int)($options['limit'] ?? 0);
         if ($limit <= 0) {
             $limit = PHP_INT_MAX;   // 0 = pas de limite : tout le fichier
+        }
+
+        /*
+         * ⚠️ LE MODE « stock » A SON PROPRE CHEMIN.
+         *
+         * Le mode `stock` ne crée aucun produit et n'écrase AUCUNE donnée
+         * du catalogue : il se contente d'AJOUTER une quantité au stock
+         * courant d'un produit existant (entrée de marchandise).
+         *
+         * Pourquoi un chemin séparé et non un paramètre dans le chemin
+         * existant :
+         *   - le mode `create`/`update` LIT `nom`, `categorie`, `prix`…
+         *     et les EXIGE : un fichier `{code_barres, stock}` échouerait
+         *     ligne par ligne (« Nom du produit manquant », « Prix
+         *     manquant », « Catégorie introuvable ») ;
+         *   - le mode `update` ÉCRASE le prix, le nom et la catégorie du
+         *     produit : inacceptable pour un réapprovisionnement ;
+         *   - le mode `stock` est SCOPÉ à la boutique cible (le lookup y
+         *     est filtré), alors que le lookup des autres modes est
+         *     global (la clé `code_barres` est globale).
+         *
+         * On délègue donc à une méthode dédiée : le chemin existant reste
+         * intact (aucune régression sur `create`/`update`).
+         */
+        if ($mode === 'stock') {
+            return $this->importStockChunk($shopId, $filePath, $options);
         }
 
         /*
@@ -546,6 +609,459 @@ class ProductImportService
     }
 
     /**
+     * Importe un bloc de lignes d'un fichier de STOCK.
+     *
+     * ⚠️ Ce chemin est SÉPARÉ du chemin `create`/`update` (voir le
+     *    commentaire de dérivation dans `importChunk()`). Il applique les
+     *    règles du mode `stock` :
+     *      - aucun produit n'est créé ;
+     *      - aucune donnée du catalogue n'est lue ni écrite (ni nom, ni
+     *        prix, ni catégorie, ni taxe) ;
+     *      - la quantité du fichier est AJOUTÉE au stock courant ;
+     *      - un nouveau lot est créé, taggé `IMPORT-<date>` ;
+     *      - le lookup est SCOPÉ à la boutique cible.
+     *
+     * ⚠️ Les invariants du protocole par blocs sont les MÊMES que dans
+     *    `importChunk()` :
+     *      - `done` signifie « le FICHIER est épuisé », jamais « ce bloc a
+     *        échoué » ;
+     *      - un bloc final vide n'est pas une erreur ;
+     *      - le recalc du stock dénormalisé est GROUPÉ (1 requête pour tout
+     *        le bloc), pas 2 requêtes par produit ;
+     *      - une transaction couvre tout le bloc (rollback si exception).
+     *
+     * @param int|string|null $shopId  Boutique cible
+     * @param string $filePath         Chemin du fichier
+     * @param array $options           offset, limit
+     *
+     * @return array{success:bool, summary:array, rows:array, error?:string,
+     *               processed?:int, offset?:int, next_offset?:int,
+     *               done?:bool, total_rows?:int, last_names?:array}
+     */
+    private function importStockChunk($shopId, string $filePath, array $options = []): array
+    {
+        $offset = max(0, (int)($options['offset'] ?? 0));
+        $limit  = (int)($options['limit'] ?? 0);
+        if ($limit <= 0) {
+            $limit = PHP_INT_MAX;
+        }
+
+        try {
+            $rows = $this->readRowsRange($filePath, $offset, $limit);
+        } catch (\Throwable $e) {
+            error_log('ProductImportService::readRows (stock) error: ' . $e->getMessage());
+            return [
+                'success' => false,
+                'error' => 'Impossible de lire le fichier : ' . $e->getMessage(),
+                'summary' => $this->emptySummary(),
+                'rows' => [],
+            ];
+        }
+
+        $summary = $this->emptySummary();
+        $report = [];
+        $lastNames = [];
+
+        // Les lignes en attente, accumulées par blocs de 500 (comme le
+        // chemin produits) : le flux ne permet pas de tout collecter
+        // d'avance (50 000 chaînes en RAM), on consulte MySQL régulièrement.
+        $pending = [];
+        $pendingBarcodes = [];
+        $pendingNames = [];
+        $seenKeys = [];       // dédup des lignes DANS ce bloc
+        $rowCount = 0;
+        $touchedIds = [];
+
+        $db = \App\Core\Database::getInstance();
+        $inTransaction = false;
+
+        try {
+            $db->beginTransaction();
+            $inTransaction = true;
+
+            foreach ($rows as $row) {
+                $line = $row['line'];
+                $cells = $row['cells'];
+                $rowCount++;
+
+                try {
+                    $entry = $this->buildStockLine($cells);
+                } catch (\Throwable $e) {
+                    $summary['errors']++;
+                    $this->addReport($report, [
+                        'line' => $line,
+                        'status' => 'error',
+                        'nom' => $this->readString($cells, 'nom'),
+                        'message' => $e->getMessage(),
+                    ]);
+                    continue;
+                }
+
+                // Un doublon DANS le fichier : la même ligne serait
+                // appliquée deux fois (le stock serait doublé).
+                $dedupKey = $entry['code_barres'] !== ''
+                    ? 'bc:' . $entry['code_barres']
+                    : 'nom:' . mb_strtolower($entry['nom']);
+
+                if (isset($seenKeys[$dedupKey])) {
+                    $summary['skipped']++;
+                    $this->addReport($report, [
+                        'line' => $line,
+                        'status' => 'skipped',
+                        'nom' => $entry['nom'],
+                        'message' => 'Doublon dans le fichier (déjà traité ligne ' . $seenKeys[$dedupKey] . ')',
+                    ]);
+                    continue;
+                }
+                $seenKeys[$dedupKey] = $line;
+
+                $pending[] = ['line' => $line, 'entry' => $entry];
+                if ($entry['code_barres'] !== '') {
+                    $pendingBarcodes[$entry['code_barres']] = true;
+                } else {
+                    $pendingNames[$entry['nom']] = true;
+                }
+
+                if (count($pending) >= 500) {
+                    $touchedIds = array_merge(
+                        $touchedIds,
+                        $this->writeStockPending(
+                            $shopId,
+                            array_splice($pending, 0),
+                            $pendingBarcodes,
+                            $pendingNames,
+                            $summary,
+                            $report,
+                            $lastNames
+                        )
+                    );
+                    $pendingBarcodes = [];
+                    $pendingNames = [];
+                }
+            }
+
+            // Le DERNIER bloc (moins de 500 lignes) doit être écrit aussi.
+            if (!empty($pending)) {
+                $touchedIds = array_merge(
+                    $touchedIds,
+                    $this->writeStockPending(
+                        $shopId,
+                        array_splice($pending, 0),
+                        $pendingBarcodes,
+                        $pendingNames,
+                        $summary,
+                        $report,
+                        $lastNames
+                    )
+                );
+            }
+
+            /*
+             * ⚠️ RECALC GROUPÉ des colonnes dénormalisées de stock.
+             *
+             * Même méthode que le chemin produits (`recalculateStockForProducts()`),
+             * même formule : `produits.stock` est la somme des lots.
+             */
+            $this->recalculateStockForProducts($touchedIds);
+
+            $db->commit();
+            $inTransaction = false;
+        } catch (\Throwable $e) {
+            if ($inTransaction) {
+                try {
+                    $db->rollBack();
+                } catch (\Throwable $rollbackError) {
+                    error_log('ProductImportService::rollBack (stock) error: ' . $rollbackError->getMessage());
+                }
+            }
+            error_log('ProductImportService::importStockChunk error: ' . $e->getMessage());
+            return [
+                'success' => false,
+                'error' => 'Erreur pendant l\'import : ' . $e->getMessage(),
+                'summary' => $summary,
+                'rows' => $report,
+                'processed' => $rowCount,
+                'offset' => $offset,
+                'next_offset' => $offset + $rowCount,
+                'done' => false,
+            ];
+        }
+
+        if ($rowCount === 0) {
+            // Même contrat que le chemin produits : un bloc vide signifie
+            // « fichier épuisé » si on a déjà lu des lignes, sinon c'est
+            // une erreur (fichier vide).
+            $totalRows = $this->countDataRows($filePath);
+            $termine = ($offset > 0 && $totalRows <= $offset);
+
+            return [
+                'success' => $termine,
+                'error' => $termine ? null : 'Le fichier est vide ou ne contient aucune ligne de données',
+                'summary' => $this->emptySummary(),
+                'rows' => [],
+                'processed' => 0,
+                'offset' => $offset,
+                'next_offset' => $offset,
+                'done' => true,
+                'total_rows' => $totalRows,
+                'last_names' => [],
+            ];
+        }
+
+        $done = $rowCount < $limit;
+
+        if ($summary['stock_added'] === 0 && $summary['errors'] > 0 && $summary['skipped'] === 0) {
+            return [
+                'success' => false,
+                'error' => "Aucune ligne n'a pu être importée : "
+                    . $summary['errors'] . " erreur(s). Voir le detail.",
+                'summary' => $summary,
+                'rows' => $report,
+                'processed' => $rowCount,
+                'offset' => $offset,
+                'next_offset' => $offset + $rowCount,
+                'done' => $done,
+                'total_rows' => $this->countDataRows($filePath),
+                'last_names' => $lastNames,
+            ];
+        }
+
+        return [
+            'success' => ($summary['stock_added'] + $summary['skipped']) > 0,
+            'summary' => $summary,
+            'rows' => $report,
+            'processed' => $rowCount,
+            'offset' => $offset,
+            'next_offset' => $offset + $rowCount,
+            'done' => $done,
+            'total_rows' => $this->countDataRows($filePath),
+            'last_names' => $lastNames,
+        ];
+    }
+
+    /**
+     * Transforme une ligne de fichier en entrée de stock.
+     *
+     * ⚠️ Ce mode ne lit QUE `code_barres`, `nom`, `stock` et
+     *    `date_expiration`. Les autres colonnes du produit ne sont pas
+     *    lues : un fichier `{code_barres, stock}` est un fichier VALIDE.
+     *
+     * ⚠️ Les règles de rejet :
+     *    - `stock` absent ou non numérique → erreur ;
+     *    - `stock` négatif → erreur (un import « entrée » ne retire pas
+     *      de marchandise) ;
+     *    - `stock` = 0 → ce n'est pas une erreur, mais la ligne est
+     *      SANS EFFET (« ajouter 0 ») : elle est traitée comme ignorée
+     *      plus bas, au moment de l'écriture ;
+     *    - ni `code_barres` ni `nom` → erreur (aucune clé de résolution).
+     *
+     * @throws \RuntimeException si la ligne est inexploitable.
+     */
+    private function buildStockLine(array $cells): array
+    {
+        $codeBarres = $this->readBarcode($cells, 'code_barres');
+        $nom = trim($this->readString($cells, 'nom'));
+
+        if ($codeBarres === '' && $nom === '') {
+            throw new \RuntimeException('Code-barres ou nom manquant : impossible de retrouver le produit');
+        }
+
+        $stock = $this->readNumber($cells, 'stock');
+        if ($stock === null) {
+            throw new \RuntimeException('Quantité de stock manquante ou invalide');
+        }
+        if ($stock < 0) {
+            throw new \RuntimeException('Quantité de stock négative refusée');
+        }
+
+        return [
+            'code_barres' => $codeBarres,
+            'nom' => $nom !== '' ? mb_substr($nom, 0, 100) : '',
+            'stock' => $stock,
+            'date_expiration' => $this->readDate($cells, 'date_expiration'),
+        ];
+    }
+
+    /**
+     * Écrit un bloc de lignes de stock.
+     *
+     * ⚠️ Le lookup est fait en DEUX requêtes batchées (1 par lot de 500) :
+     *    une sur les code-barres, une sur les noms. Les deux sont SCOPÉS à
+     *    la boutique cible : un produit d'une autre boutique est traité
+     *    comme ABSENT (le stock d'une autre boutique n'est jamais touché).
+     *
+     * @param array $pending      Lignes en attente (line + entry)
+     * @param array $pendingBarcodes  Code-barres à résoudre
+     * @param array $pendingNames      Noms à résoudre (repli)
+     * @param array $summary      Compteurs (par référence)
+     * @param array $report       Rapport ligne à ligne (par référence)
+     * @param array $lastNames    Noms des derniers produits traités (par référence)
+     *
+     * @return array<int,int> Les ids des produits dont le stock a changé
+     */
+    private function writeStockPending(
+        $shopId,
+        array $pending,
+        array $pendingBarcodes,
+        array $pendingNames,
+        array &$summary,
+        array &$report,
+        array &$lastNames = []
+    ): array {
+        $touchedIds = [];
+        $batchNumber = $this->importBatchNumber();
+
+        $shopIdInt = ($shopId === null || $shopId === '') ? null : (int)$shopId;
+
+        // ── Lookup batché, scopé à la boutique ──
+        $idsByBarcode = [];
+        if (!empty($pendingBarcodes)) {
+            $idsByBarcode = $this->productModel->findIdsByBarcodesInShop(
+                array_keys($pendingBarcodes),
+                $shopIdInt
+            );
+        }
+
+        $idsByName = [];
+        if (!empty($pendingNames)) {
+            $idsByName = $this->productModel->findIdsByNamesInShop(
+                array_keys($pendingNames),
+                $shopIdInt
+            );
+        }
+
+        /*
+         * ⚠️ Les stocks AVANT sont lus EN UNE REQUÊTE pour tout le bloc.
+         *
+         * Les lire produit par produit (`getStockTotals([$id])` dans la
+         * boucle) ferait 1 requête de plus par produit : le mode stock
+         * passerait de 2 à 3 requêtes par produit, soit une régression
+         * de performance mesurée (cf. docs/IMPORT_PAR_BLOCS.md §3).
+         *
+         * On résout d'abord les ids, puis on lit les stocks d'un coup.
+         */
+        $resolvedIds = [];
+        foreach ($pending as $item) {
+            $entry = $item['entry'];
+            $cle = $entry['code_barres'];
+
+            if ($cle !== '') {
+                $pid = $idsByBarcode[$cle] ?? null;
+            } else {
+                $pid = $idsByName[$entry['nom']] ?? null;
+            }
+
+            if ($pid === null) {
+                continue;
+            }
+            $resolvedIds[(int)$pid] = true;
+        }
+
+        $stockBefore = $this->batchModel->getStockTotals(array_keys($resolvedIds));
+
+        foreach ($pending as $item) {
+            $line = $item['line'];
+            $entry = $item['entry'];
+
+            $productId = null;
+            $cle = $entry['code_barres'];
+
+            if ($cle !== '') {
+                $productId = $idsByBarcode[$cle] ?? null;
+                if ($productId === null) {
+                    $summary['skipped']++;
+                    $this->addReport($report, [
+                        'line' => $line,
+                        'status' => 'skipped',
+                        'nom' => $entry['nom'],
+                        'message' => 'Produit introuvable dans la boutique (code-barres ' . $cle . ')',
+                    ]);
+                    continue;
+                }
+            } else {
+                $productId = $idsByName[$entry['nom']] ?? null;
+                if ($productId === null) {
+                    $summary['skipped']++;
+                    $this->addReport($report, [
+                        'line' => $line,
+                        'status' => 'skipped',
+                        'nom' => $entry['nom'],
+                        'message' => 'Produit introuvable ou ambigu dans la boutique (nom « ' . $entry['nom'] . '»)',
+                    ]);
+                    continue;
+                }
+            }
+
+            // ⚠️ « Ajouter 0 » ne veut rien dire : la ligne est ignorée,
+            //    pas comptée comme une erreur.
+            if ((float)$entry['stock'] <= 0) {
+                $summary['skipped']++;
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'skipped',
+                    'nom' => $entry['nom'],
+                    'message' => 'Quantité nulle : aucun lot créé',
+                ]);
+                continue;
+            }
+
+            try {
+                // Le stock AVANT, pour le rapport « avant → après ».
+                $before = (float)($stockBefore[(int)$productId] ?? 0);
+
+                $this->createBatchForProduct(
+                    (int)$productId,
+                    (float)$entry['stock'],
+                    $entry['date_expiration'],
+                    $batchNumber
+                );
+
+                $after = $before + (float)$entry['stock'];
+
+                $summary['stock_added']++;
+                $summary['stock_quantity'] += (float)$entry['stock'];
+                $touchedIds[] = (int)$productId;
+
+                $lastNames[] = $entry['nom'] !== '' ? $entry['nom'] : ('#' . $productId);
+                if (count($lastNames) > 5) {
+                    array_shift($lastNames);
+                }
+
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'updated',
+                    'nom' => $entry['nom'],
+                    'message' => 'Stock ' . $this->formatQuantity($before)
+                        . ' → ' . $this->formatQuantity($after)
+                        . ' (+' . $this->formatQuantity((float)$entry['stock']) . ')',
+                ]);
+            } catch (\Throwable $e) {
+                error_log('ProductImportService::writeStock error (ligne ' . $line . '): ' . $e->getMessage());
+                $summary['errors']++;
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'error',
+                    'nom' => $entry['nom'],
+                    'message' => 'Enregistrement impossible : ' . $e->getMessage(),
+                ]);
+            }
+        }
+
+        return $touchedIds;
+    }
+
+    /**
+     * Formate une quantité pour le rapport (sans décimale inutile).
+     */
+    private function formatQuantity(float $value): string
+    {
+        if (floor($value) === $value) {
+            return (string)(int)$value;
+        }
+        return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
+    }
+
+    /**
      * Recalcule les colonnes dénormalisées de stock pour un ensemble de
      * produits, en UN SEUL `UPDATE ... JOIN`.
      *
@@ -737,6 +1253,27 @@ class ProductImportService
     ): array {
         $createdIds = [];
 
+        /*
+         * ⚠️ LE MODE « update » A SON PROPRE CHEMIN (`writeUpdates()`).
+         *
+         * Pourquoi : le stock doit REMPLACER la valeur du fichier (et non
+         * s'y ajouter), et cette opération se fait en TROIS temps :
+         *   1. mettre à jour les DONNÉES du produit (nom, prix…) ;
+         *   2. vider les lots existants (une requête par lot de 500) ;
+         *   3. créer le lot portant la valeur du fichier.
+         *
+         * L'ordre 1 → 2 → 3 est délibéré : si la mise à jour des données
+         * échoue, le stock du produit n'a PAS été vidé. L'inverse
+         * (vider d'abord) perdrait le stock d'un produit dont l'écriture
+         * a échoué.
+         *
+         * Le cas « le fichier n'a pas de colonne stock » est traité dans
+         * `updateProduct()` : le stock n'est alors pas touché du tout.
+         */
+        if ($mode === 'update') {
+            return $this->writeUpdates($pending, $existingIds, $summary, $report, $lastNames);
+        }
+
         foreach ($pending as $item) {
             $line = $item['line'];
             $product = $item['product'];
@@ -744,7 +1281,7 @@ class ProductImportService
 
             $existingId = $existingIds[$barcodeKey] ?? null;
 
-            if ($existingId !== null && $mode === 'create') {
+            if ($existingId !== null) {
                 $summary['skipped']++;
                 $this->addReport($report, [
                     'line' => $line,
@@ -756,20 +1293,12 @@ class ProductImportService
             }
 
             try {
-                if ($existingId !== null) {
-                    $this->updateProduct((int)$existingId, $product);
-                    $summary['updated']++;
-                    $status = 'updated';
-                    $message = 'Produit mis à jour';
-                    $createdIds[] = (int)$existingId;
-                } else {
-                    $newId = $this->createProduct($product);
-                    $summary['created']++;
-                    $status = 'created';
-                    $message = 'Produit créé';
-                    if ($newId > 0) {
-                        $createdIds[] = $newId;
-                    }
+                $newId = $this->createProduct($product);
+                $summary['created']++;
+                $status = 'created';
+                $message = 'Produit créé';
+                if ($newId > 0) {
+                    $createdIds[] = $newId;
                 }
             } catch (\Throwable $e) {
                 /*
@@ -785,8 +1314,8 @@ class ProductImportService
                  * Au lieu de compter une erreur (l'utilisateur voit
                  * « Enregistrement impossible » sur TOUTES les lignes), on
                  * retrouve le produit existant — hors filtre de boutique —
-                 * et on applique la politique demandée : mise à jour, ou
-                 * ignorer si le mode est « create ».
+                 * et on l'ignore : le mode `create` ne modifie jamais un
+                 * produit existant.
                  */
                 $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey);
 
@@ -802,42 +1331,13 @@ class ProductImportService
                     continue;
                 }
 
-                if ($mode === 'create') {
-                    $summary['skipped']++;
-                    $this->addReport($report, [
-                        'line' => $line,
-                        'status' => 'skipped',
-                        'nom' => $product['nom'],
-                        'message' => 'Produit déjà existant (code-barres ' . $barcodeKey . ')',
-                    ]);
-                    continue;
-                }
-
-                try {
-                    $this->updateProduct($existingOnDuplicate, $product);
-                    $summary['updated']++;
-                    $createdIds[] = $existingOnDuplicate;
-                    $lastNames[] = (string)$product['nom'];
-                    if (count($lastNames) > 5) {
-                        array_shift($lastNames);
-                    }
-                    $this->addReport($report, [
-                        'line' => $line,
-                        'status' => 'updated',
-                        'nom' => $product['nom'],
-                        'message' => 'Produit mis à jour',
-                    ]);
-                    $summary['total']++;
-                } catch (\Throwable $e2) {
-                    error_log('ProductImportService::write error (ligne ' . $line . '): ' . $e2->getMessage());
-                    $summary['errors']++;
-                    $this->addReport($report, [
-                        'line' => $line,
-                        'status' => 'error',
-                        'nom' => $product['nom'],
-                        'message' => 'Enregistrement impossible : ' . $e2->getMessage(),
-                    ]);
-                }
+                $summary['skipped']++;
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'skipped',
+                    'nom' => $product['nom'],
+                    'message' => 'Produit déjà existant (code-barres ' . $barcodeKey . ')',
+                ]);
                 continue;
             }
 
@@ -859,6 +1359,208 @@ class ProductImportService
         }
 
         return $createdIds;
+    }
+
+    /**
+     * Écrit les mises à jour de produits existants (mode `update`).
+     *
+     * ⚠️ LE STOCK REMPLACE LA VALEUR DU FICHIER (il ne s'y ajoute plus).
+     *
+     *    L'ordre des opérations est délibéré :
+     *      1. mise à jour des DONNÉES du produit (nom, prix, catégorie…) ;
+     *      2. mise à zéro des lots existants ;
+     *      3. création du lot portant la valeur du fichier.
+     *
+     *    Si l'étape 1 échoue, le stock n'est PAS vidé : un produit dont
+     *    l'écriture a échoué garde son stock. (Vider d'abord perdrait le
+     *    stock d'un produit qui n'a pas pu être mis à jour.)
+     *
+     * ⚠️ La mise à zéro de l'étape 2 est BATCHÉE : une requête pour 500
+     *    produits. Faite produit par produit, elle ferait passer le mode
+     *    « update » de 2 à 3 requêtes par produit — soit une régression de
+     *    la performance mesurée (cf. docs/IMPORT_PAR_BLOCS.md §3).
+     *
+     * ⚠️ Seuls les produits dont le FICHIER porte une colonne de stock
+     *    ont leurs lots vidés (`has_stock_column`) : un fichier de produits
+     *    classique (sans colonne stock) ne doit PAS vider le stock.
+     *
+     * @param array $pending      Lignes en attente (line + product)
+     * @param array $existingIds  Code-barres → id de produit existant
+     * @param array $summary      Compteurs (par référence)
+     * @param array $report       Rapport ligne à ligne (par référence)
+     * @param array $lastNames    Noms des derniers produits traités (par référence)
+     *
+     * @return array<int,int> Les ids des produits mis à jour (pour le
+     *                        recalc groupé du stock)
+     */
+    private function writeUpdates(
+        array $pending,
+        array $existingIds,
+        array &$summary,
+        array &$report,
+        array &$lastNames = []
+    ): array {
+        $updatedIds = [];
+
+        /*
+         * ⚠️ PASSE 1 : on met à jour les DONNÉES des produits.
+         *
+         * Les ids des lots à vider ne sont collectés qu'APRÈS cette
+         * passe : un produit dont la mise à jour a échoué garde son
+         * stock.
+         */
+        $toUpdate = [];
+
+        foreach ($pending as $item) {
+            $line = $item['line'];
+            $product = $item['product'];
+            $barcodeKey = $product['code_barres'];
+
+            $existingId = $existingIds[$barcodeKey] ?? null;
+
+            if ($existingId === null) {
+                /*
+                 * ⚠️ Le produit n'a pas été trouvé par le lookup : il peut
+                 *    exister quand même (boutique INACTIVE : le lookup
+                 *    l'ignore, mais l'UNIQUE global sur `code_barres`
+                 *    existe). On applique la même politique que le mode
+                 *    `create` : on tente la création, et le filet de
+                 *    sécurité « Duplicate entry » rattrape le cas.
+                 */
+                try {
+                    $newId = $this->createProduct($product);
+                    $summary['created']++;
+                    $summary['total']++;
+                    if ($newId > 0) {
+                        $updatedIds[] = (int)$newId;
+                    }
+                    $lastNames[] = (string)$product['nom'];
+                    if (count($lastNames) > 5) {
+                        array_shift($lastNames);
+                    }
+                    $this->addReport($report, [
+                        'line' => $line,
+                        'status' => 'created',
+                        'nom' => $product['nom'],
+                        'message' => 'Produit créé',
+                    ]);
+                } catch (\Throwable $e) {
+                    $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey);
+
+                    if ($existingOnDuplicate === null) {
+                        error_log('ProductImportService::write error (ligne ' . $line . '): ' . $e->getMessage());
+                        $summary['errors']++;
+                        $this->addReport($report, [
+                            'line' => $line,
+                            'status' => 'error',
+                            'nom' => $product['nom'],
+                            'message' => 'Enregistrement impossible : ' . $e->getMessage(),
+                        ]);
+                        continue;
+                    }
+
+                    $toUpdate[] = ['line' => $line, 'product' => $product, 'id' => $existingOnDuplicate];
+                }
+                continue;
+            }
+
+            $toUpdate[] = ['line' => $line, 'product' => $product, 'id' => (int)$existingId];
+        }
+
+        /*
+         * ⚠️ PASSE 2 : mise à jour des données des produits trouvés.
+         *
+         * On écrit les DONNÉES d'abord, sans toucher au stock : le stock
+         * est traité à la passe 3, une fois l'écriture réussie.
+         */
+        $stockTargets = [];
+
+        foreach ($toUpdate as $target) {
+            $line = $target['line'];
+            $product = $target['product'];
+            $id = (int)$target['id'];
+
+            try {
+                // ⚠️ `updateProduct()` n'écrit QUE les données du produit :
+                //    le stock est traité à la passe 3, une fois l'écriture
+                //    réussie (cf. le commentaire de la méthode).
+                $this->updateProduct($id, $product);
+
+                $summary['updated']++;
+                $summary['total']++;
+                $updatedIds[] = $id;
+
+                if (!empty($product['has_stock_column'])) {
+                    $stockTargets[$id] = true;
+                }
+
+                $lastNames[] = (string)$product['nom'];
+                if (count($lastNames) > 5) {
+                    array_shift($lastNames);
+                }
+
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'updated',
+                    'nom' => $product['nom'],
+                    'message' => 'Produit mis à jour',
+                ]);
+            } catch (\Throwable $e) {
+                error_log('ProductImportService::write error (ligne ' . $line . '): ' . $e->getMessage());
+                $summary['errors']++;
+                $this->addReport($report, [
+                    'line' => $line,
+                    'status' => 'error',
+                    'nom' => $product['nom'],
+                    'message' => 'Enregistrement impossible : ' . $e->getMessage(),
+                ]);
+            }
+        }
+
+        /*
+         * ⚠️ PASSE 3 : le STOCK.
+         *
+         *   a) les lots existants des produits mis à jour sont VIDÉS
+         *      (une requête par lot de 500) ;
+         *   b) un lot portant la valeur du fichier est créé (1 INSERT).
+         *
+         * Les deux étapes ne concernent QUE les produits dont la mise à
+         * jour a RÉUSSI (passe 2) et dont le fichier porte une colonne
+         * de stock.
+         */
+        if (!empty($stockTargets)) {
+            $this->batchModel->zeroStockForProducts(array_keys($stockTargets));
+
+            $batchNumber = $this->importBatchNumber();
+
+            foreach ($toUpdate as $target) {
+                $id = (int)$target['id'];
+                if (!isset($stockTargets[$id])) {
+                    continue;
+                }
+                $product = $target['product'];
+
+                try {
+                    $this->createBatchForProduct(
+                        $id,
+                        (float)$product['stock'],
+                        $product['date_expiration'],
+                        $batchNumber
+                    );
+                } catch (\Throwable $e) {
+                    error_log('ProductImportService::writeStock (update) error (ligne ' . $target['line'] . '): ' . $e->getMessage());
+                    $summary['errors']++;
+                    $this->addReport($report, [
+                        'line' => $target['line'],
+                        'status' => 'error',
+                        'nom' => $product['nom'],
+                        'message' => 'Stock non mis à jour : ' . $e->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        return $updatedIds;
     }
 
     /**
@@ -967,6 +1669,90 @@ class ProductImportService
         $spreadsheet->setActiveSheetIndex(0);
 
         $filename = 'modele_import_produits.xlsx';
+
+        header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+        header('Cache-Control: max-age=0');
+        header('Pragma: public');
+
+        $writer = IOFactory::createWriter($spreadsheet, 'Xlsx');
+        $writer->save('php://output');
+
+        $spreadsheet->disconnectWorksheets();
+        unset($spreadsheet);
+    }
+
+    /**
+     * Génère le fichier modèle (.xlsx) de l'IMPORT DE STOCKS.
+     *
+     * ⚠️ Ce modèle est DIFFÉRENT du modèle produits : il ne porte que
+     *    les colonnes utiles à un réapprovisionnement. Un fichier qui
+     *    contient les colonnes `nom` / `categorie` / `prix` serait lu
+     *    dans le mode `stock` sans que ces valeurs soient utilisées —
+     *    mieux vaut un modèle qui ne les propose pas.
+     *
+     * ⚠️ La colonne « code_barres » est en format TEXTE (`@`) : Excel
+     *    convertit automatiquement un EAN-13 en date, et le produit
+     *    deviendrait introuvable (cf. `readBarcode()`).
+     */
+    public function sendStockTemplate(): void
+    {
+        $spreadsheet = new Spreadsheet();
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('Stocks');
+
+        $sheet->fromArray(['code_barres', 'nom', 'stock', 'date_expiration'], null, 'A1');
+
+        $example = [
+            '5400141352573',
+            'Lait Frais 1L',
+            '24',
+            '2026-12-31',
+        ];
+        $sheet->fromArray($example, null, 'A2');
+
+        // ⚠️ Format TEXTE pour le code-barres (et pour le nom, qui peut
+        //    commencer par un zéro).
+        $sheet->setCellValueExplicit('A2', '5400141352573', DataType::TYPE_STRING);
+        $sheet->getStyle('A:A')->getNumberFormat()->setFormatCode('@');
+        $sheet->getStyle('B:B')->getNumberFormat()->setFormatCode('@');
+
+        $sheet->getStyle('A1:D1')->getFont()->setBold(true);
+        $sheet->getStyle('A1:D1')->getFill()
+            ->setFillType(Fill::FILL_SOLID)
+            ->getStartColor()->setARGB('FF0B5E88');
+        $sheet->getStyle('A1:D1')->getFont()->getColor()->setARGB('FFFFFFFF');
+
+        foreach ([18, 30, 12, 18] as $i => $width) {
+            $sheet->getColumnDimensionByColumn($i + 1)->setWidth($width);
+        }
+
+        // Deuxième feuille : les règles du mode stocks.
+        $sheet2 = $spreadsheet->createSheet();
+        $sheet2->setTitle('Aide');
+        $sheet2->fromArray([
+            ['Colonne', 'Obligatoire', 'Description'],
+            ['code_barres', 'Oui', 'Code-barres du produit existant. La cellule doit être '
+                . 'en format TEXTE : Excel transforme sinon un code-barres à 13 chiffres en date.'],
+            ['nom', 'Non', 'Nom du produit. Sert au rapport d\'import, et de REPLI si le '
+                . 'code-barres est vide (le nom doit alors être exact et unique dans la boutique).'],
+            ['stock', 'Oui', 'Quantité à AJOUTER au stock courant (entrée de marchandise). '
+                . 'Ne mettez pas le stock total : le système l\'additionne au stock déjà en place.'],
+            ['date_expiration', 'Non', 'Péremption du lot créé. Format YYYY-MM-DD ou JJ/MM/AAAA.'],
+            ['', '', ''],
+            ['', '', 'Un produit dont le code-barres n\'existe pas dans la boutique est IGNORÉ '
+                . '(et listé dans le rapport) : il n\'est jamais créé.'],
+            ['', '', 'Le stock d\'une autre boutique n\'est jamais touché.'],
+            ['', '', 'Une quantité négative ou nulle est refusée : rien n\'est écrit.'],
+        ], null, 'A1');
+        $sheet2->getStyle('A1:C1')->getFont()->setBold(true);
+        $sheet2->getColumnDimensionByColumn(1)->setWidth(20);
+        $sheet2->getColumnDimensionByColumn(2)->setWidth(14);
+        $sheet2->getColumnDimensionByColumn(3)->setWidth(80);
+
+        $spreadsheet->setActiveSheetIndex(0);
+
+        $filename = 'modele_import_stocks.xlsx';
 
         header('Content-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         header('Content-Disposition: attachment; filename="' . $filename . '"');
@@ -1830,6 +2616,16 @@ class ProductImportService
         }
 
         // ── Stock ──
+        //
+        // ⚠️ `has_stock_column` : le fichier porte-t-il une colonne de
+        //    stock ? C'est ce drapeau qui décide si le mode `update`
+        //    REMPLACE le stock (valeur autoritaire) ou ne le touche pas.
+        //
+        //    `extractCells()` ne renseigne que les colonnes PRÉSENTES dans
+        //    le fichier : `isset($cells['stock'])` est donc vrai si — et
+        //    seulement si — le fichier a une colonne de stock.
+        $hasStockColumn = isset($cells['stock']);
+
         $stock = $this->readNumber($cells, 'stock');
         $stock = $stock === null ? 0 : $stock;
         if ($stock < 0) {
@@ -1922,6 +2718,10 @@ class ProductImportService
             'taxe_specifique_type' => $taxeSpecType,
             'taxe_specifique_value' => round($taxeSpecValue, 2),
             'date_expiration' => $dateExpiration,
+            // ⚠️ Le fichier porte-t-il une colonne de stock ? C'est ce
+            //    drapeau qui décide si le mode `update` REMPLACE le stock
+            //    (valeur autoritaire) ou ne le touche pas du tout.
+            'has_stock_column' => $hasStockColumn,
         ];
     }
 
@@ -1973,11 +2773,17 @@ class ProductImportService
      *    Le `SELECT ... WHERE id = :id` ne trouve qu'une ligne (clé
      *    primaire) : l'INSERT insère donc EXACTEMENT un lot.
      *
+     * ⚠️ `$batchNumber` : le tag du lot (`IMPORT-2026-11-28` pour un
+     *    import de stock). Il est NULL par défaut → les appelants
+     *    historiques (création de produit, mise à jour de produit)
+     *    gardent exactement le même comportement.
+     *
      * @param int   $productId
      * @param float $stock
      * @param string|null $dateExpiration
+     * @param string|null $batchNumber
      */
-    private function createBatchForProduct(int $productId, float $stock, ?string $dateExpiration): void
+    private function createBatchForProduct(int $productId, float $stock, ?string $dateExpiration, ?string $batchNumber = null): void
     {
         $sql = 'INSERT INTO product_batches
                     (product_id, shop_id, batch_number, stock, date_expiration, date_reception)
@@ -1987,7 +2793,7 @@ class ProductImportService
 
         \App\Core\Database::getInstance()->query($sql, [
             ':product_id'   => $productId,
-            ':batch_number' => null,
+            ':batch_number' => $batchNumber,
             ':stock'        => $stock,
             ':date_expiration' => !empty($dateExpiration) ? $dateExpiration : null,
             ':date_reception' => date('Y-m-d'),
@@ -1998,15 +2804,21 @@ class ProductImportService
     }
 
     /**
-     * Met à jour un produit existant (stock réinjecté via un nouveau lot).
+     * Met à jour un produit existant (ses DONNÉES, pas son stock).
+     *
+     * ⚠️ Cette méthode n'écrit QUE les données du produit (nom, prix,
+     *    catégorie, taxe…). Le STOCK est traité séparément, par
+     *    `writeUpdates()` : il faut d'abord que l'écriture des données
+     *    RÉUSSE pour vider les lots (sinon un produit dont la mise à jour
+     *    a échoué perdrait son stock).
+     *
+     * ⚠️ `Product::update()` n'écrit PAS la colonne `stock` de `produits` :
+     *    cette colonne est la somme dénormalisée des lots, recalculée en
+     *    fin de bloc (`recalculateStockForProducts()`).
      */
     private function updateProduct(int $id, array $data): void
     {
         $this->productModel->update($id, $data);
-
-        if ((float)$data['stock'] > 0) {
-            $this->createBatchForProduct($id, (float)$data['stock'], $data['date_expiration']);
-        }
     }
 
     /**
@@ -2440,6 +3252,13 @@ class ProductImportService
             'skipped' => 0,
             'errors' => 0,
             'categories_created' => 0,
+            // ⚠️ Compteurs du mode `stock` (import de stocks) :
+            //    - `stock_added`    = nombre de produits dont le stock a été
+            //                        augmenté ;
+            //    - `stock_quantity` = quantité TOTALE ajoutée.
+            //    Ils restent à 0 dans les modes `create` et `update`.
+            'stock_added' => 0,
+            'stock_quantity' => 0,
         ];
     }
 

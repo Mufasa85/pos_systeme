@@ -78,6 +78,94 @@ class ProductBatch
         return true;
     }
 
+    /**
+     * Met à 0 le stock de TOUS les lots d'un ensemble de produits.
+     *
+     * ⚠️ Pourquoi : le mode « update » de l'import doit REMPLACER le stock
+     *    par la valeur du fichier (et non l'ajouter). Or la source de
+     *    vérité du stock est `product_batches` : `produits.stock` n'en est
+     *    que la somme dénormalisée. Pour que la valeur du fichier devienne
+     *    autoritaire, la somme des lots doit valoir exactement cette
+     *    valeur — donc les lots existants doivent être vidés.
+     *
+     *    On met à 0 plutôt que de supprimer : la ligne de réception reste
+     *    dans l'historique (elle est de toute façon filtrée par
+     *    `stock > 0` sur la page des lots), et le « trou » laisse une trace
+     *    de ce qui a été vidé.
+     *
+     * ⚠️ NE RECALCULE PAS les colonnes dénormalisées de `produits` : c'est
+     *    fait en UNE requête pour tout le bloc par l'import
+     *    (`ProductImportService::recalculateStockForProducts()`). Recalculer
+     *    ici ferait 2 requêtes par produit.
+     *
+     * ⚠️ La mise à zéro est BATCHÉE (1 requête pour 500 produits) : faite
+     *    produit par produit, elle ferait revenir le mode « update » de 2 à
+     *    3 requêtes par produit — soit une régression de performance
+     *    mesurée (cf. docs/IMPORT_PAR_BLOCS.md §3).
+     *
+     * @param array<int,int> $productIds
+     */
+    public function zeroStockForProducts(array $productIds): void
+    {
+        if (empty($productIds)) {
+            return;
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $productIds)));
+        if (empty($ids)) {
+            return;
+        }
+
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            $this->db->query(
+                "UPDATE product_batches SET stock = 0
+                 WHERE product_id IN ($in) AND stock <> 0",
+                array_values($chunk)
+            );
+        }
+    }
+
+    /**
+     * La somme du stock des lots, par produit.
+     *
+     * ⚠️ C'est l'état AVANT une opération (un import de stock), utilisé
+     *    pour afficher « stock avant → stock après » dans le rapport.
+     *
+     *    Un produit SANS lot n'apparaît pas dans le map : son stock est 0.
+     *
+     * @param array<int,int> $productIds
+     * @return array<int,float> Map product_id → somme des lots
+     */
+    public function getStockTotals(array $productIds): array
+    {
+        $totals = [];
+        if (empty($productIds)) {
+            return $totals;
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $productIds)));
+        if (empty($ids)) {
+            return $totals;
+        }
+
+        foreach (array_chunk($ids, 500) as $chunk) {
+            $in = implode(',', array_fill(0, count($chunk), '?'));
+            $rows = $this->db->fetchAll(
+                "SELECT product_id, COALESCE(SUM(stock), 0) AS total
+                 FROM product_batches
+                 WHERE product_id IN ($in)
+                 GROUP BY product_id",
+                array_values($chunk)
+            );
+            foreach ($rows as $row) {
+                $totals[(int)$row['product_id']] = (float)$row['total'];
+            }
+        }
+
+        return $totals;
+    }
+
     public function findByProductId($productId)
     {
         return $this->db->fetchAll(

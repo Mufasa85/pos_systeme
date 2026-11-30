@@ -254,17 +254,39 @@ class ReportService
 
     // ── A-rapport : détail par article (clôture la période A) ──
 
-    public function generateAReport($shopId)
+    /**
+     * Période articles à clôturer.
+     *
+     * La période démarre à la fin du dernier A-rapport ; à défaut, on ancre
+     * sur le début de la journée courante (et non un an en arrière).
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function resolveAReportPeriod($shopId): array
     {
         $last = $this->reportModel->getLastAReport($shopId);
         $periodStart = $last ? $last['period_end'] : date('Y-m-d 00:00:00', strtotime('-1 year'));
         $periodEnd = date('Y-m-d H:i:s');
 
+        return [$periodStart, $periodEnd];
+    }
+
+    /**
+     * Payload de l'A-rapport pour une période donnée.
+     *
+     * ⚠️ AUCUNE écriture en base : cette méthode ne clôture rien. Elle est
+     * utilisée par l'export Excel, qui doit produire le MÊME contenu que
+     * l'A-rapport affiché à l'écran — sans créer un rapport fantôme et
+     * sans clôturer une seconde période.
+     */
+    public function buildAReportPayload($shopId, string $periodStart, string $periodEnd): array
+    {
         $shopInfo = $this->reportModel->getShopInfo($shopId);
         // `getShopInfo()` renvoie `false` si aucune boutique ne correspond
         // (ex. super_admin sans filtre) : on normalise en tableau vide pour
         // éviter tout accès à un index sur un booléen.
         $shopInfo = is_array($shopInfo) ? $shopInfo : [];
+
         $articles = $this->reportModel->getArticlesReport($shopId, $periodStart, $periodEnd);
         // Même NIF que les autres rapports : celui de l'utilisateur connecté
         // (cf. resolveNif()), aligné sur la facture finale.
@@ -273,13 +295,6 @@ class ReportService
         $totalQtySold = array_sum(array_column($articles, 'quantite_vendue'));
         $totalQtyReturned = array_sum(array_column($articles, 'quantite_retournee'));
         $totalCollected = array_sum(array_column($articles, 'montant_collecte'));
-
-        $this->reportModel->createAReport($shopId, $periodStart, $periodEnd, [
-            'articles_count' => count($articles),
-            'total_quantity_sold' => $totalQtySold,
-            'total_quantity_returned' => $totalQtyReturned,
-            'total_amount_collected' => $totalCollected,
-        ]);
 
         return [
             'header' => [
@@ -301,5 +316,44 @@ class ReportService
                 'articles_count' => count($articles),
             ],
         ];
+    }
+
+    /**
+     * Payload de l'A-rapport DÉJÀ ENREGISTRÉ (dernier A-rapport actif).
+     *
+     * Utilisé par l'export Excel : il relit la période du dernier
+     * A-rapport sans le régénérer (une génération créerait un nouvel
+     * A-rapport et clôturerait la période).
+     *
+     * @return array|null null si aucun A-rapport n'existe pour cette boutique
+     */
+    public function buildLastAReportPayload($shopId): ?array
+    {
+        $last = $this->reportModel->getLastAReport($shopId);
+        if (!$last || empty($last['period_start']) || empty($last['period_end'])) {
+            return null;
+        }
+
+        return $this->buildAReportPayload(
+            $shopId,
+            (string)$last['period_start'],
+            (string)$last['period_end']
+        );
+    }
+
+    public function generateAReport($shopId)
+    {
+        [$periodStart, $periodEnd] = $this->resolveAReportPeriod($shopId);
+
+        $payload = $this->buildAReportPayload($shopId, $periodStart, $periodEnd);
+
+        $this->reportModel->createAReport($shopId, $periodStart, $periodEnd, [
+            'articles_count' => $payload['totals']['articles_count'],
+            'total_quantity_sold' => $payload['totals']['total_quantity_sold'],
+            'total_quantity_returned' => $payload['totals']['total_quantity_returned'],
+            'total_amount_collected' => $payload['totals']['total_amount_collected'],
+        ]);
+
+        return $payload;
     }
 }
