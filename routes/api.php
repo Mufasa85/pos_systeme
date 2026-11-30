@@ -39,6 +39,7 @@ use App\Core\Router;
 use App\Models\CompanyInfo;
 use App\Models\Sale;
 use App\Models\Shop;
+use App\Services\DgiTokenResolver;
 
 // Garde d'authentification simple pour les endpoints proxy (évite l'abus par
 // des visiteurs non connectés qui utiliseraient le serveur comme relais).
@@ -566,8 +567,17 @@ Router::post('/api/dgi', function () {
     }
 
     $shopId = $_SESSION['shop_id'] ?? null;
-    $shop = $shopId ? (new Shop())->findById($shopId) : null;
-    $token = trim((string)($shop['token'] ?? ''));
+    $isSuperAdmin = ($_SESSION['role'] ?? '') === 'super_admin';
+
+    // Émetteur DGI : un super_admin émet au nom de la société (company_info),
+    // un caissier au nom de SA boutique. L'ISF éventuellement envoyé par le
+    // client identifie la boutique qui parle.
+    $emitter = (new DgiTokenResolver())->resolveEmitter(
+        $shopId !== null ? (int)$shopId : null,
+        trim((string)($input['store_isf'] ?? '')),
+        $isSuperAdmin
+    );
+    $token = trim((string)($emitter['token'] ?? ''));
 
     if ($token === '') {
         http_response_code(500);
@@ -577,11 +587,17 @@ Router::post('/api/dgi', function () {
 
     $input['token'] = $token;
 
+    // L'ISF transmis doit être celui de l'émetteur retenu : le client ne
+    // doit pas pouvoir faire émettre une boutique au nom d'une autre.
+    if (trim((string)($emitter['isf'] ?? '')) !== '') {
+        $input['store_isf'] = $emitter['isf'];
+    }
+
     // Statut d'homologation DGI (RCCM/licence) du magasin : calculé côté
     // serveur à partir de la base de données pour ne pas pouvoir être
     // falsifié par le client, puis injecté/écrasé dans la requête envoyée
     // à la DGI.
-    $input['store_homologation'] = (bool)($shop['homologation'] ?? false);
+    $input['store_homologation'] = (bool)($emitter['homologation'] ?? false);
 
     // Forward vers le serveur DGI
     $dgiUrl = 'https://osat-energie.com/dgi/';
@@ -650,8 +666,17 @@ $smsHandler = function () {
         }
 
         $shopId = $_SESSION['shop_id'] ?? null;
-        $shop = $shopId ? (new Shop())->findById($shopId) : null;
-        $token = trim((string)($shop['token'] ?? ''));
+        $isSuperAdmin = ($_SESSION['role'] ?? '') === 'super_admin';
+
+        // Émetteur DGI : la société pour un super_admin, la boutique de la
+        // session pour un caissier. L'ISF demandé (paramètre `isf`) désigne
+        // la boutique émettrice quand il est fourni.
+        $emitter = (new DgiTokenResolver())->resolveEmitter(
+            $shopId !== null ? (int)$shopId : null,
+            trim((string)$isf),
+            $isSuperAdmin
+        );
+        $token = trim((string)($emitter['token'] ?? ''));
 
         if ($token === '') {
             http_response_code(500);
@@ -787,21 +812,18 @@ $serviceBillHandler = function () {
     }
 
     // Le token doit appartenir au même émetteur que l'ISF interrogé : on le
-    // résout donc à partir de l'ISF, pas de la session.
-    $token = '';
-    if (trim((string)($companyInfo['isf'] ?? '')) === $store_isf) {
-        $token = trim((string)($companyInfo['token'] ?? ''));
-    }
-    if ($token === '') {
-        $isfShop = $shopModel->findByIsf($store_isf);
-        $token = trim((string)($isfShop['token'] ?? ''));
-    }
-    if ($token === '') {
-        $token = trim((string)($shop['token'] ?? ''));
-    }
-    if ($token === '') {
-        $token = trim((string)($companyInfo['token'] ?? ''));
-    }
+    // résout donc à partir de l'ISF, pas de la session (sinon un super_admin,
+    // qui n'a pas de boutique, ne peut pas relire les factures des autres
+    // boutiques). C'est le rôle unique qui décide (DgiTokenResolver).
+    //
+    // ⚠️ La boutique émettrice de la FACTURE reste prioritaire (R4) : on
+    // relit la facture de B avec le token de B, même si c'est un
+    // super_admin qui la consulte.
+    $emitter = (new DgiTokenResolver())->resolveEmitterByIsf(
+        $store_isf,
+        $shopId !== null ? (int)$shopId : null
+    );
+    $token = trim((string)($emitter['token'] ?? ''));
 
     if ($token === '') {
         http_response_code(500);

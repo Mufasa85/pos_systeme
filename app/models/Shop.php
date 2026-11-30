@@ -37,6 +37,26 @@ class Shop
     }
 
     /**
+     * Première boutique UTILISABLE comme émetteur DGI (repli R2).
+     *
+     * « Première » = le plus petit `shops.id` (et non le premier par nom :
+     * `getAll()` trie par `nom`, ce qui ne dit rien de l'ordre de création).
+     *
+     * Une boutique est « utilisable » quand elle est ACTIVE et qu'elle
+     * dispose d'un token DGI : une boutique désactivée ne doit jamais
+     * pouvoir émettre, et une boutique sans token ne peut rien envoyer.
+     */
+    public function findFirstUsable()
+    {
+        return $this->db->fetch(
+            "SELECT * FROM shops
+             WHERE actif = 1 AND token IS NOT NULL AND TRIM(token) <> ''
+             ORDER BY id ASC
+             LIMIT 1"
+        );
+    }
+
+    /**
      * Indique si la boutique dispose de l'accès à la fonctionnalité « Extras »
      * (imputation d'une vente sur un séjour hôtelier depuis la caisse).
      *

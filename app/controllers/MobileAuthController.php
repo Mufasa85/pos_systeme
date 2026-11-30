@@ -266,6 +266,12 @@ class MobileAuthController extends Controller
                 'user'    => $context['user'],
                 'shop'    => $context['shop'],
                 'company' => $context['company'],
+
+                // Émetteur affiché (source UNIQUE) : la société pour un
+                // super_admin, la boutique pour un caissier. Le token DGI
+                // n'y figure jamais.
+                'emitter' => $context['emitter'] ?? null,
+
                 'nif'     => $context['nif'],
                 'isf'     => $context['isf'],
             ],

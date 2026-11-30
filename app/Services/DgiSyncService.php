@@ -790,7 +790,10 @@ class DgiSyncService
      * Le token doit appartenir au même émetteur que l'ISF : on le résout donc
      * à partir de l'ISF, pas de la session (sinon un super_admin, qui n'a pas
      * de boutique, ne peut pas relire les factures des autres boutiques).
-     * Même cascade que celle utilisée par /api/service-bill.
+     *
+     * La décision est déléguée à `DgiTokenResolver` (source UNIQUE de la
+     * règle d'émission) : cet appelant ne fait plus que fournir son point
+     * d'entrée — l'ISF de la vente.
      */
     public function resolveToken(string $storeIsf, array $sale = []): string
     {
@@ -799,30 +802,13 @@ class DgiSyncService
             return '';
         }
 
-        $companyInfo = (new CompanyInfo())->get();
+        $fallbackShopId = $sale['shop_id'] ?? null;
 
-        if (trim((string)($companyInfo['isf'] ?? '')) === $storeIsf) {
-            $token = trim((string)($companyInfo['token'] ?? ''));
-            if ($token !== '') {
-                return $token;
-            }
-        }
+        $emitter = (new DgiTokenResolver())->resolveEmitterByIsf(
+            $storeIsf,
+            $fallbackShopId !== null ? (int)$fallbackShopId : null
+        );
 
-        $shopModel = new Shop();
-        $isfShop = $shopModel->findByIsf($storeIsf);
-        if ($isfShop && !empty($isfShop['token'])) {
-            return trim((string)$isfShop['token']);
-        }
-
-        // Repli : le token de la boutique émettrice de la vente.
-        $shopId = $sale['shop_id'] ?? null;
-        if ($shopId) {
-            $shop = $shopModel->findById($shopId);
-            if ($shop && !empty($shop['token'])) {
-                return trim((string)$shop['token']);
-            }
-        }
-
-        return trim((string)($companyInfo['token'] ?? ''));
+        return trim((string)($emitter['token'] ?? ''));
     }
 }

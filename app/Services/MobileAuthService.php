@@ -610,6 +610,13 @@ class MobileAuthService
             'user'    => $this->buildUserPayload($user),
             'shop'    => $this->buildShopPayload($shop),
             'company' => $context['company'] ?? null,
+
+            // ── Émetteur (source UNIQUE) ────────────────────────────
+            // C'est lui qui doit alimenter l'en-tête de facture et le
+            // payload DGI côté app : la société pour un super_admin, la
+            // boutique pour un caissier. Le token DGI n'y figure jamais.
+            'emitter' => $context['emitter'] ?? null,
+
             'nif'     => $context['nif'] ?? ($shop['isf'] ?? null),
             'isf'     => $context['isf'] ?? ($shop['isf'] ?? null),
 

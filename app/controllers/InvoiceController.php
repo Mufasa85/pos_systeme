@@ -100,6 +100,15 @@ class InvoiceController extends Controller
         // Pour le super admin, forcer l'affichage des informations company_info
         if ($this->isSuperAdmin()) {
             $storeInfo = $company;
+
+            // ⚠️ L'ISF figé sur la vente reste prioritaire (R4) : une facture
+            // déjà émise par une boutique reste rattachée à CETTE boutique,
+            // même consultée par un super_admin. Seul le reste de l'en-tête
+            // (nom, adresse, contacts) vient de la société.
+            $saleIsf = trim((string)($sale['store_isf'] ?? ''));
+            if ($saleIsf !== '') {
+                $storeInfo['isf'] = $saleIsf;
+            }
         }
 
         // URL de base pour les liens

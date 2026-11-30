@@ -570,10 +570,9 @@ class DgiReportService
      * super_admin, sans boutique, ne pourrait pas interroger les autres
      * boutiques).
      *
-     * Cascade (identique à `DgiSyncService::resolveToken()`) :
-     *   1. `company_info.token` si l'ISF de l'entreprise correspond ;
-     *   2. `shops.token` de la boutique portant cet ISF ;
-     *   3. `company_info.token` (repli).
+     * La décision est déléguée à `DgiTokenResolver` (source UNIQUE de la
+     * règle d'émission) : cet appelant ne fait plus que fournir son point
+     * d'entrée — le NIF/ISF interrogé.
      *
      * Le token n'est jamais transmis au navigateur : il n'apparaît que dans
      * l'appel backend au provider.
@@ -586,26 +585,23 @@ class DgiReportService
         }
 
         try {
+            $emitter = (new DgiTokenResolver())->resolveEmitterByIsf($nif);
+        } catch (\Throwable $e) {
+            error_log('[DgiReportService] Résolution du token impossible: ' . $e->getMessage());
+            $emitter = [];
+        }
+
+        $token = trim((string)($emitter['token'] ?? ''));
+        if ($token !== '') {
+            return $token;
+        }
+
+        // Dernier recours : le token de la société.
+        try {
             $companyInfo = (new \App\Models\CompanyInfo())->get();
         } catch (\Throwable $e) {
             error_log('[DgiReportService] Lecture company_info impossible: ' . $e->getMessage());
             $companyInfo = [];
-        }
-
-        if (trim((string)($companyInfo['isf'] ?? '')) === $nif) {
-            $token = trim((string)($companyInfo['token'] ?? ''));
-            if ($token !== '') {
-                return $token;
-            }
-        }
-
-        try {
-            $shop = (new \App\Models\Shop())->findByIsf($nif);
-            if ($shop && !empty($shop['token'])) {
-                return trim((string)$shop['token']);
-            }
-        } catch (\Throwable $e) {
-            error_log('[DgiReportService] Lecture boutique impossible: ' . $e->getMessage());
         }
 
         return trim((string)($companyInfo['token'] ?? ''));

@@ -27,8 +27,28 @@ class SettingsController extends Controller
         // Clés non liées au magasin (theme, paper_type, tax_rate, receipt_padding...)
         $settings = $this->settingsModel->getAll($shopId);
 
-        // Les infos Magasin/POS proviennent désormais de la table shops
-        $shop = $shopId ? (new \App\Models\Shop())->findById($shopId) : null;
+        // ── Source UNIQUE de l'identité émetteur ───────────────────────
+        // Un super_admin affiche la SOCIÉTÉ (company_info), un utilisateur
+        // de boutique affiche SA boutique. C'est la même règle que celle
+        // appliquée à la facture imprimée et à l'app mobile
+        // (cf. DgiTokenResolver::resolveIdentityEmitter).
+        //
+        // ⚠️ Avant, company_info n'était qu'un FALLBACK (« si vide ») : avec
+        // un super_admin rattaché à une boutique, il voyait les infos de
+        // SA boutique et jamais celles de la société.
+        $emitter = (new \App\Services\DgiTokenResolver())->resolveIdentityEmitter(
+            $shopId !== null ? (int)$shopId : null,
+            $this->isSuperAdmin()
+        );
+
+        $shop    = $emitter['shop'] ?? null;
+        $company = $emitter['company'] ?? null;
+
+        // La boutique de SESSION (pas l'émetteur) : `shop_id` et
+        // `service_type` décrivent le contexte de travail, pas l'identité
+        // légale imprimée. Pour un super_admin, l'émetteur est la société
+        // mais il reste rattaché à une boutique.
+        $sessionShop = $shopId ? (new \App\Models\Shop())->findById((int)$shopId) : null;
 
         if ($shop) {
             $settings = array_merge($settings, [
@@ -53,26 +73,44 @@ class SettingsController extends Controller
             ]);
         }
 
-        // Pour le super admin, fallback sur company_info si les infos magasin sont vides
-        if ($this->isSuperAdmin()) {
-            $companyInfo = (new \App\Models\CompanyInfo())->get();
-            $fallback = [
-                'store_name'    => $companyInfo['name'] ?? '',
-                'store_address' => $companyInfo['address'] ?? '',
-                'store_phone'   => $companyInfo['phone'] ?? '',
-                'store_email'   => $companyInfo['email'] ?? '',
-                'store_ice'     => $companyInfo['ice'] ?? '',
-                'store_rccm'    => $companyInfo['rccm'] ?? '',
-                'store_isf'     => $companyInfo['isf'] ?? '',
-                'pdv'           => $companyInfo['pdv'] ?? '',
-                'nid'           => $companyInfo['nid'] ?? '',
+        if ($sessionShop) {
+            $settings['shop_id'] = $sessionShop['id'] ?? null;
+            $settings['service_type'] = $sessionShop['service_type_id'] ?? 'Caisse';
+        }
+
+        // Le super_admin : les identifiants de la SOCIÉTÉ priment. On ne
+        // remplace que les champs réellement renseignés (une société peut
+        // n'avoir renseigné qu'une partie de ses coordonnées).
+        if ($this->isSuperAdmin() && is_array($company)) {
+            $companySettings = [
+                'store_name'    => $company['name'] ?? '',
+                'store_address' => $company['address'] ?? '',
+                'store_phone'   => $company['phone'] ?? '',
+                'store_email'   => $company['email'] ?? '',
+                'store_ice'     => $company['ice'] ?? '',
+                'store_rccm'    => $company['rccm'] ?? '',
+                'store_isf'     => $company['isf'] ?? '',
+                'pdv'           => $company['pdv'] ?? '',
+                'nid'           => $company['nid'] ?? '',
+                'token'         => $company['token'] ?? '',
+                'port'          => $company['port'] ?? '',
             ];
-            foreach ($fallback as $key => $value) {
+            foreach ($companySettings as $key => $value) {
                 if (!empty($value)) {
                     $settings[$key] = $value;
                 }
             }
         }
+
+        // Le logo reste celui de la BOUTIQUE : c'est une image, pas une
+        // identité légale. Sans ce repli, le super_admin n'afficherait plus
+        // de logo sur ses tickets.
+        if (empty($settings['store_logo']) && $sessionShop && !empty($sessionShop['logo'])) {
+            $settings['store_logo'] = '/' . $sessionShop['logo'];
+        }
+
+        // La source d'identité est explicitée : le client sait qui parle.
+        $settings['emitter_source'] = $emitter['source'] ?? null;
 
         $this->json($settings);
     }

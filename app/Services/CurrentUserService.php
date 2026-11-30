@@ -53,6 +53,19 @@ class CurrentUserService
         $company = $this->getCompanyInfo();
         $nif     = $this->resolveNif($shop, $company, $role);
 
+        // ── Émetteur d'AFFICHAGE (source UNIQUE) ─────────────────────
+        // Le client a besoin de savoir QUI parle : la société (pour un
+        // super_admin) ou la boutique (pour un caissier). Avant, il devait
+        // le deviner entre `shop` et `company` — et le super_admin, rattaché
+        // à une boutique, prenait toujours celle-ci.
+        //
+        // ⚠️ Le token DGI n'y figure JAMAIS (cf. `buildEmitterPayload`).
+        $emitter = (new DgiTokenResolver())->resolveIdentityEmitter(
+            $shopId,
+            $role === 'super_admin'
+        );
+        $emitterPayload = (new DgiTokenResolver())->buildEmitterPayload($emitter);
+
         $lastActivity = isset($_SESSION['last_activity']) ? (int)$_SESSION['last_activity'] : null;
 
         return [
@@ -121,6 +134,11 @@ class CurrentUserService
                 'nid'     => $company['nid'] ?? null,
                 'pdv'     => $company['pdv'] ?? null,
             ] : null,
+
+            // ── Émetteur affiché (source UNIQUE) ───────────────────
+            // `source` = 'shop' | 'company' : dit au client quelle source
+            // d'identité est celle qui parle (en-tête de facture, ticket).
+            'emitter' => $emitterPayload,
 
             // ── Identifiants légaux (résolus automatiquement) ──────
             'nif' => $nif,
