@@ -13,14 +13,15 @@ code. Un item marqué « ⚠️ non mesuré » est une hypothèse à confirmer.
 
 | # | Item | Impact | Risque | Effort | Statut |
 |---|---|---|---|---|---|
-| **A** | **R9 — `code_barres` composite (shop_id, code_barres)** | **Vente erronée inter-boutiques** | 🔴 **Élevé** | ~4 h | ⏸ **à faire — priorité 1** |
+| **A** | **R9 — `code_barres` composite (shop_id, code_barres)** | **Vente erronée inter-boutiques** | 🔴 **Élevé** | ~4 h | ✅ **FAIT le 2026-12-05** — migration `2026_12_05_produits_code_barres_par_boutique.sql` + scoping applicatif. Vérifié sur une copie complète de la base réelle (50 059 produits) : données intactes, 523 tests verts |
 | **B** | **Migrations R7 + R2 + R3 à appliquer sur `pos_system`** | Prérequis de déploiement | 🔴 Bloquant | 5 min | ⏸ **à faire — priorité 0** |
 | **C** | **R2 — Tri par colonne sur `/produits`** | 86 ms → 0,5 ms | 🟢 Faible | ~2 h | ⏸ à faire |
 | **D** | **R6 — `getAllSales()` bornée (3 pages)** | Croît avec l'activité | 🟡 Moyen | ~3 h | ⏸ à faire |
 | **E** | **D2 — Bouton « Modifier » : JSON inline → API** | Fragilité, HTML ×50 | 🟢 Faible | ~1 h | ⏸ à faire |
-| **F** | **Migration R9 : les produits sans boutique** | Cas `shop_id IS NULL` | 🟡 Moyen | ~1 h | ⏸ à faire (lié à A) |
+| **F** | **Migration R9 : les produits sans boutique** | Cas `shop_id IS NULL` | 🟡 Moyen | ~1 h | ✅ **FAIT le 2026-12-05** — l'orphelin #317 est rattaché à MAIN, `produits.shop_id` est NOT NULL (ferme le contournement `NULL != NULL`) |
 
-**Total estimé : ~11 h de développement + les validations.**
+**Total estimé : ~11 h de développement + les validations.** (A et F sont
+dONE : ~5 h économisées.)
 
 Deux items ne sont **pas** du travail de performance mais du **travail de
 correction** (A et B) — ils sont classés plus haut parce que A peut vendre
@@ -140,7 +141,7 @@ composite.
 - [ ] Les produits sans boutique (`shop_id IS NULL`) sont traités explicitement
 - [ ] `scripts/repair_barcodes_importes.php` est adapté ou supprimé
 
-### ⚠️ Le point qui demande une décision
+### ⚠️ Le point qui demandait une décision
 
 **Que doit-il se passer pour les produits `shop_id IS NULL` ?**
 
@@ -150,12 +151,113 @@ composite.
 | **(b)** Garder NULL, et accepter que l'UNIQUE ne les protège pas | Le cas actuel est préservé | Deux produits sans boutique peuvent partager un code-barres → à mitiger côté application |
 | **(c)** Rendre le code-barres NULL pour les produits sans boutique | Le NULL **échappe** à l'UNIQUE (comme `shop_id`) | Le produit perd son code-barres — le scanner ne peut plus le lire |
 
-Ma recommandation : **(b) + garde applicative** — `findByBarcode()` avec
-`shop_id IS NULL` ne renvoie le produit que si aucun autre ne correspond,
-et l'unicité est vérifiée en PHP pour ce cas.
+> **DÉCISION PRISE (2026-12-05) : option (a).**
+>
+> L'orphelin `#317` (« Riz parfumé 5kg », code `895889366663`) est
+> **rattaché à MAIN** (shop 1) : sa catégorie « Comestible » appartient
+> à cette boutique. Son lot (`#202`) suit.
+>
+> `produits.shop_id` devient **NOT NULL** : c'est la SEULE façon de
+> fermer le contournement « deux lignes NULL avec le même code-barres »
+> (`NULL != NULL` en MySQL). Un super_admin doit donc **choisir** une
+> boutique pour créer un produit (sélecteur ajouté au modal).
 
 > ⚠️ Ce point **touche le chemin de vente** (scanner, caisse, client
 > mobile). C'est le risque le plus élevé de la liste.
+
+---
+
+## ✅ A — R9 : `code_barres` composite (PRIORITÉ 1) — **FAIT le 2026-12-05**
+
+**Implémenté.** Migration :
+`migrations/2026_12_05_produits_code_barres_par_boutique.sql`.
+
+**Vérifications réelles (base `pos_system`, 50 059 produits) :**
+
+| Contrôle | Résultat |
+|---|---|
+| Migration sur une **copie complète** de la base (50 059 produits, 68 297 lots) | ✅ 2,4 s, exit 0 |
+| Nombre de produits avant / après | 50 059 / 50 059 ✅ |
+| Somme des stocks avant / après | 6 132 008,67 / 6 132 008,67 ✅ |
+| Somme des prix avant / après | 1 254 604 069,29 / 1 254 604 069,29 ✅ |
+| Produits orphelins après | 0 ✅ |
+| Lots orphelins après | 0 ✅ |
+| Divergences lot / produit après | 0 ✅ |
+| Rejeu de la migration (idempotence) | ✅ exit 0 |
+| Coût lookup scopé vs global (volume réel) | 0,236 ms vs 0,251 ms ✅ (pas de régression) |
+
+**Tests ajoutés :** `tests/Integration/BarcodeShopScopeTest.php` (9 tests) :
+scanner scopé, code-barres partagé entre 2 boutiques, doublon refusé
+dans la même boutique, produit sans boutique refusé par le schéma,
+vente inter-boutiques refusée (et stock intact), vente normale acceptée.
+
+**Suite complète :** 523 tests, 0 échec.
+
+### ⚠️ CORRECTIF du 2026-12-05 (après retour utilisateur)
+
+Deux bugs de ma part ont été trouvés à l'usage (import d'un catalogue
+existant dans une 2e boutique) :
+
+1. **`writePending()` et `writeUpdates()` utilisaient `$shopId` sans le
+   recevoir en paramètre** → 9 × « Undefined variable $shopId »
+   (ligne 1335) dans la réponse HTTP, et le filet « Duplicate entry »
+   ne retrouvait pas le produit de la boutique cible.
+   → `$shopId` est maintenant passé en paramètre, avec normalisation
+   du type (`normalizeShopId()` : le POST de l'API est en texte).
+2. **`resolveDuplicateBarcode()` était déjà scopé**, mais l'appelant ne
+   l'était pas — d'où le 1.
+
+**Tests ajoutés :** `tests/Integration/ProductImportMultiShopTest.php`
+(4 tests) : import du même code-barres dans la 2e boutique (créé, et le
+catalogue de la 1re intact), import dans la boutique qui porte déjà le
+code (ignoré), **aucun warning PHP émis**, filet « Duplicate entry »
+scopé à la boutique cible.
+
+**Script de reproduction :** `scripts/verify_import_multishop.php` —
+rejoue le cas exact rapporté (10 lignes, 2 boutiques) et vérifie :
+aucun warning, 10 produits créés dans la boutique cible, catalogue de
+l'autre boutique intact, 10 code-barres partagés.
+→ `DB_NAME=pos_systeme_test php scripts/verify_import_multishop.php`
+
+**Suite complète :** 527 tests, 0 échec.
+
+### ⚠️ Second correctif du 2026-12-05 (retour utilisateur)
+
+Après le premier correctif, l'utilisateur a rencontré :
+« Enregistrement impossible : SQLSTATE[23000] … Duplicate entry
+'3178530412345' for key 'produits.code_barres' ».
+
+**Cause :** la migration N'AVAIT PAS été appliquée sur `pos_system`
+(l'index `code_barres` était encore UNIQUE global). L'UNIQUE global
+refusait le code-barres d'une autre boutique — exactement le problème
+que P1 résout.
+
+**Deux actions :**
+1. **Migration APPLIQUÉE** sur `pos_system` (sauvegarde beforehand :
+   `storage/backup_p1_products.sql`, 50 065 produits + 68 303 lots).
+   Vérifié après migration : index composite en place, 0 orphelin,
+   0 divergence lot/produit, le même code-barres accepté dans 2
+   boutiques, doublon refusé dans la même boutique.
+2. **Le filet « Duplicate entry » ne distinguait pas les deux cas** :
+   « doublon dans MA boutique » (à ignorer) et « code-barres déjà pris
+   dans une AUTRE boutique » (à créer, mais refusé par la base tant que
+   la migration n'est pas appliquée). Le second cas affichait une
+   erreur SQL brute, ce qui laisse croire à un fichier corrompu.
+   → `shopIdPortantCeCodeBarres()` : le message est maintenant explicite
+   (« Code-barres déjà utilisé dans une autre boutique (migration
+   2026_12_05 à appliquer sur ce serveur) »).
+
+**Testé sur la base réelle :** import des 10 lignes dans la boutique 2
+(`Mon magasin`) → 10 créés, 0 warning, 0 erreur ; les produits de la
+boutique 1 intacts ; état de la base restauré après nettoyage.
+
+**Points de vigilance pour la suite :**
+- `scripts/perf_bench_r9_barcode_scope.php` décrit encore l'ANCIEN
+  comportement (il mesure le bug, pas le correctif) : à mettre à jour ou
+  à archiver.
+- P4 (produit global partagé) reste ouverte : les 15 paires de produits
+  de même nom entre MAIN et SHOP01 ne sont pas fusionnées (une fiche par
+  boutique, comme prévu par P1).
 
 ---
 

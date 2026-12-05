@@ -430,21 +430,31 @@ class ProductImportService
                      * '3017620000036' for key 'produits.code_barres' ».
                      * TOUTES les lignes du fichier échouaient.
                      *
-                     * Les tests existants ne lATTRAPPAIENT pas : leurs
+                     * Les tests existants ne l'ATTRAPPAIENT pas : leurs
                      * code-barres sont alphanumériques (« BLKIMP123… »),
                      * qui restent des clés de type chaîne et survivent à
-                     * `array_merge()`. Les vrais codes-barres EAN-13 sont
+                     * `array_merge()`. Les vrais code-barres EAN-13 sont
                      * numériques : c'est le cas réel qui a échoué.
                      *
                      * `array_replace()` préserve les clés.
+                     *
+                     * ⚠️ Le lookup est SCOPÉ À LA BOUTIQUE CIBLE (migration
+                     *    2026_12_05) : le code-barres est unique PAR
+                     *    boutique, donc le même code peut porter un produit
+                     *    dans chaque boutique. Sans ce filtre, l'import
+                     *    retrouverait le produit d'une autre boutique et lui
+                     *    écraserait son prix (vente erronée).
                      */
                     $existingIds = array_replace(
                         $existingIds,
-                        $this->productModel->findIdsByBarcodes(array_keys($pendingBarcodes))
+                        $this->productModel->findIdsByBarcodes(
+                            array_keys($pendingBarcodes),
+                            $shopId !== null ? (int)$shopId : null
+                        )
                     );
                     $createdIds = array_merge(
                         $createdIds,
-                        $this->writePending($pending, $existingIds, $mode, $summary, $report, $lastNames)
+                        $this->writePending($pending, $existingIds, $mode, $summary, $report, $lastNames, $shopId)
                     );
                     $pending = [];
                     $pendingBarcodes = [];
@@ -457,14 +467,17 @@ class ProductImportService
                 //    commentaire détaillé au premier point de fusion.
                 //    `array_merge()` réindexe les clés numériques et
                 //    détruirait les code-barres du map (bug « Duplicate
-                //    entry » sur les codes-barres EAN-13).
+                //    entry » sur les code-barres EAN-13).
                 $existingIds = array_replace(
                     $existingIds,
-                    $this->productModel->findIdsByBarcodes(array_keys($pendingBarcodes))
+                    $this->productModel->findIdsByBarcodes(
+                        array_keys($pendingBarcodes),
+                        $shopId !== null ? (int)$shopId : null
+                    )
                 );
                 $createdIds = array_merge(
                     $createdIds,
-                    $this->writePending($pending, $existingIds, $mode, $summary, $report, $lastNames)
+                    $this->writePending($pending, $existingIds, $mode, $summary, $report, $lastNames, $shopId)
                 );
                 $pending = [];
                 $pendingBarcodes = [];
@@ -1239,6 +1252,9 @@ class ProductImportService
      * @param array $lastNames    Noms des derniers produits traités (par
      *                            référence) : c'est ce que l'interface
      *                            affiche pendant l'import.
+     * @param int|string|null $shopId Boutique cible (migration 2026_12_05) :
+     *                            sert au filet « Duplicate entry », qui doit
+     *                            retrouver le produit DANS CETTE BOUTIQUE.
      *
      * @return array<int,int> Les ids des produits CRÉÉS dans ce lot
      *                        (pour le recalc groupé du stock).
@@ -1249,8 +1265,16 @@ class ProductImportService
         string $mode,
         array &$summary,
         array &$report,
-        array &$lastNames = []
+        array &$lastNames = [],
+        $shopId = null
     ): array {
+        // ⚠️ Normalisation du type : `resolveDuplicateBarcode()` attend
+        //    un `?int`, et `$shopId` peut venir d'une chaîne (l'API lit
+        //    le POST en texte). Sans cette conversion, une chaîne vide
+        //    lèverait un TypeError au lieu d'être traitée comme « pas de
+        //    boutique ».
+        $shopId = $this->normalizeShopId($shopId);
+
         $createdIds = [];
 
         /*
@@ -1271,7 +1295,7 @@ class ProductImportService
          * `updateProduct()` : le stock n'est alors pas touché du tout.
          */
         if ($mode === 'update') {
-            return $this->writeUpdates($pending, $existingIds, $summary, $report, $lastNames);
+            return $this->writeUpdates($pending, $existingIds, $summary, $report, $lastNames, $shopId);
         }
 
         foreach ($pending as $item) {
@@ -1302,24 +1326,59 @@ class ProductImportService
                 }
             } catch (\Throwable $e) {
                 /*
-                 * ⚠️ FILET DE SÉCURITÉ : « Duplicate entry … for key
-                 *    'produits.code_barres' ».
+                 * ⚠️ FILET DE SÉCURITÉ : « Duplicate entry … ».
                  *
-                 * L'UNIQUE sur `code_barres` est GLOBAL : il ne dépend pas
-                 * de la boutique. Or le lookup de l'import applique la règle
-                 * « boutique inactive = produit introuvable ». Un produit
-                 * d'une boutique DÉSACTIVÉE est donc invisible au lookup,
-                 * mais l'INSERT échoue quand même sur l'UNIQUE.
+                 * L'UNIQUE sur `code_barres` est COMPOSITE
+                 * `(shop_id, code_barres)` (migration 2026_12_05) : il ne
+                 * dépend pas du code-barres seul, mais du couple. Or le
+                 * lookup de l'import applique la règle « boutique inactive
+                 * = produit introuvable ». Un produit d'une boutique
+                 * DÉSACTIVÉE est donc invisible au lookup, mais l'INSERT
+                 * échoue quand même sur l'UNIQUE.
                  *
                  * Au lieu de compter une erreur (l'utilisateur voit
                  * « Enregistrement impossible » sur TOUTES les lignes), on
-                 * retrouve le produit existant — hors filtre de boutique —
+                 * retrouve le produit existant — hors filtre d'activité —
                  * et on l'ignore : le mode `create` ne modifie jamais un
                  * produit existant.
+                 *
+                 * ⚠️ LE FILET EST SCOPÉ À LA BOUTIQUE CIBLE. Si le
+                 *    code-barres n'existe QUE dans une AUTRE boutique, ce
+                 *    n'est PAS un doublon : le produit doit être CRÉÉ dans
+                 *    la boutique cible (c'est le gain de P1). Le filet ne
+                 *    doit donc pas confondre « doublon » et « code-barres
+                 *    déjà pris ailleurs ».
                  */
-                $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey);
+                $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey, $shopId);
 
                 if ($existingOnDuplicate === null) {
+                    /*
+                     * ⚠️ Le code-barres peut être DÉJÀ PRIS DANS UNE AUTRE
+                     *    BOUTIQUE (possible et NORMAL depuis P1 : un EAN est
+                     *    global par nature).
+                     *
+                     *    Si l'UNIQUE est encore GLOBAL (migration
+                     *    2026_12_05 pas appliquée sur ce serveur), la base
+                     *    refuse l'INSERT alors que le produit n'existe pas
+                     *    dans la boutique cible. Le dire clairement évite
+                     *    de croire à un produit corrompu : c'est un
+                     *    prérequis de DÉPLOIEMENT, pas une erreur de
+                     *    fichier.
+                     */
+                    $otherShopId = $this->shopIdPortantCeCodeBarres($barcodeKey, $shopId);
+
+                    if ($otherShopId !== null) {
+                        $summary['errors']++;
+                        $this->addReport($report, [
+                            'line' => $line,
+                            'status' => 'error',
+                            'nom' => $product['nom'],
+                            'message' => 'Code-barres déjà utilisé dans une autre boutique '
+                                . '(migration 2026_12_05 à appliquer sur ce serveur).',
+                        ]);
+                        continue;
+                    }
+
                     error_log('ProductImportService::write error (ligne ' . $line . '): ' . $e->getMessage());
                     $summary['errors']++;
                     $this->addReport($report, [
@@ -1389,6 +1448,9 @@ class ProductImportService
      * @param array $summary      Compteurs (par référence)
      * @param array $report       Rapport ligne à ligne (par référence)
      * @param array $lastNames    Noms des derniers produits traités (par référence)
+     * @param int|string|null $shopId Boutique cible (migration 2026_12_05) :
+     *                            sert au filet « Duplicate entry », qui doit
+     *                            retrouver le produit DANS CETTE BOUTIQUE.
      *
      * @return array<int,int> Les ids des produits mis à jour (pour le
      *                        recalc groupé du stock)
@@ -1398,8 +1460,13 @@ class ProductImportService
         array $existingIds,
         array &$summary,
         array &$report,
-        array &$lastNames = []
+        array &$lastNames = [],
+        $shopId = null
     ): array {
+        // ⚠️ Même normalisation que dans `writePending()` : `$shopId`
+        //    peut venir d'une chaîne (le POST de l'API est en texte).
+        $shopId = $this->normalizeShopId($shopId);
+
         $updatedIds = [];
 
         /*
@@ -1445,9 +1512,37 @@ class ProductImportService
                         'message' => 'Produit créé',
                     ]);
                 } catch (\Throwable $e) {
-                    $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey);
+                    /*
+                     * ⚠️ FILET DE SÉCURITÉ (mode `update`) : l'INSERT a été
+                     *    refusé par l'UNIQUE. Le produit à mettre à jour
+                     *    existe peut-être dans une boutique INACTIVE (le
+                     *    lookup l'ignore) — on le retrouve hors filtre
+                     *    d'activité.
+                     *
+                     *    Le filet est SCOPÉ à la boutique cible : un
+                     *    code-barres déjà pris dans une AUTRE boutique
+                     *    n'est pas le produit à mettre à jour.
+                     */
+                    $existingOnDuplicate = $this->resolveDuplicateBarcode($barcodeKey, $shopId);
 
                     if ($existingOnDuplicate === null) {
+                        // Le code-barres est peut-être déjà pris dans une
+                        // autre boutique : message clair (prérequis de
+                        // déploiement), sinon l'erreur SQL brute.
+                        $otherShopId = $this->shopIdPortantCeCodeBarres($barcodeKey, $shopId);
+
+                        if ($otherShopId !== null) {
+                            $summary['errors']++;
+                            $this->addReport($report, [
+                                'line' => $line,
+                                'status' => 'error',
+                                'nom' => $product['nom'],
+                                'message' => 'Code-barres déjà utilisé dans une autre boutique '
+                                    . '(migration 2026_12_05 à appliquer sur ce serveur).',
+                            ]);
+                            continue;
+                        }
+
                         error_log('ProductImportService::write error (ligne ' . $line . '): ' . $e->getMessage());
                         $summary['errors']++;
                         $this->addReport($report, [
@@ -1568,20 +1663,87 @@ class ProductImportService
      * désactivée (le lookup normal l'ignore).
      *
      * ⚠️ Appelé UNIQUEMENT quand la base a refusé l'écriture sur l'UNIQUE
-     *    `produits.code_barres` : la présence du produit est donc GARANTIE
-     *    (c'est l'UNIQUE qui l'a signalé). La requête sert à récupérer son
+     *    `produits.uk_produit_shop_code` : la présence du produit est donc
+     *    GARANTIE dans la boutique cible. La requête sert à récupérer son
      *    id pour appliquer la politique « mise à jour » ou « ignorer ».
      *
+     * ⚠️ Le filtre de BOUTIQUE est obligatoire (migration 2026_12_05) :
+     *    l'UNIQUE est composite, donc le même code-barres peut coexister
+     *    dans deux boutiques. Sans ce filtre, on retrouverait le produit
+     *    d'une AUTRE boutique et l'import l'écraserait.
+     *
+     * @param string   $barcode
+     * @param int|null $shopId Boutique cible (null = pas de filtre)
      * @return int|null L'id du produit, ou null s'il est introuvable.
      */
-    private function resolveDuplicateBarcode(string $barcode): ?int
+    private function resolveDuplicateBarcode(string $barcode, ?int $shopId = null): ?int
     {
         try {
-            return $this->productModel->findIdByBarcodeAnyShop($barcode);
+            return $this->productModel->findIdByBarcodeAnyShop(
+                $barcode,
+                $shopId !== null ? (int)$shopId : null
+            );
         } catch (\Throwable $e) {
             error_log('ProductImportService::resolveDuplicateBarcode error: ' . $e->getMessage());
             return null;
         }
+    }
+
+    /**
+     * La boutique qui porte DÉJÀ ce code-barres, hors boutique cible.
+     *
+     * ⚠️ Sert à distinguer deux échecs qui se ressemblent :
+     *   - « doublon dans MA boutique » → la ligne doit être IGNORÉE ;
+     *   - « code-barres déjà pris dans UNE AUTRE boutique » → la ligne doit
+     *     être CRÉÉE chez moi (c'est le gain de P1), mais la base la refuse
+     *     tant que l'UNIQUE global n'est pas devenu composite.
+     *
+     * @param string   $barcode
+     * @param int|null $shopId  Boutique cible (null = pas de filtre)
+     * @return int|null L'id de la boutique qui porte ce code-barres, ou null
+     */
+    private function shopIdPortantCeCodeBarres(string $barcode, ?int $shopId = null): ?int
+    {
+        try {
+            $sql = 'SELECT shop_id FROM produits WHERE code_barres = :code_barres';
+            $params = [':code_barres' => $barcode];
+
+            if ($shopId !== null) {
+                $sql .= ' AND shop_id <> :shop_id';
+                $params[':shop_id'] = $shopId;
+            }
+
+            $sql .= ' ORDER BY id ASC LIMIT 1';
+
+            $row = $this->db->fetch($sql, $params);
+            if (!$row || $row['shop_id'] === null) {
+                return null;
+            }
+            return (int)$row['shop_id'];
+        } catch (\Throwable $e) {
+            error_log('ProductImportService::shopIdPortantCeCodeBarres error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Normalise un identifiant de boutique venant du POST (texte) ou du
+     * code (entier).
+     *
+     * ⚠️ L'API lit le corps en texte : `shop_id` arrive donc en chaîne.
+     *    `(int)''` vaut 0, qui serait une boutique INEXISTANTE : le
+     *    « pas de boutique » doit rester `null`.
+     *
+     * @param int|string|null $shopId
+     * @return int|null
+     */
+    private function normalizeShopId($shopId): ?int
+    {
+        if ($shopId === null || $shopId === '') {
+            return null;
+        }
+        $int = (int)$shopId;
+        return $int > 0 ? $int : null;
     }
 
     // MARK: Modèle
@@ -2645,7 +2807,10 @@ class ProductImportService
         // « 5/17/23070765319 » au lieu de « 8426423308202 ».
         $codeBarres = $this->readBarcode($cells, 'code_barres');
         if ($codeBarres === '') {
-            $codeBarres = $this->generateBarcode();
+            // ⚠️ Le code généré doit être unique dans la BOUTIQUE CIBLE
+            //    (le code-barres est unique par boutique depuis la
+            //    migration 2026_12_05).
+            $codeBarres = $this->generateBarcode($shopId !== null ? (int)$shopId : null);
         }
         if (mb_strlen($codeBarres) > 50) {
             throw new \RuntimeException('Code-barres trop long (50 caractères maximum)');
@@ -3228,15 +3393,27 @@ class ProductImportService
 
     // MARK: Divers
 
-    /** Génère un code-barres unique (format numérique, 12 chiffres). */
-    private function generateBarcode(): string
+    /**
+     * Génère un code-barres unique (format numérique, 12 chiffres).
+     *
+     * ⚠️ L'unicité est celle de la BOUTIQUE CIBLE (migration
+     *    2026_12_05) : le code-barres est unique par boutique, donc un
+     *    code déjà pris dans une AUTRE boutique ne bloque pas la création
+     *    dans celle-ci. Le lookup est donc scopé.
+     *
+     * @param int|null $shopId Boutique cible (null = pas de filtre)
+     */
+    private function generateBarcode(?int $shopId = null): string
     {
         do {
             $barcode = (string)random_int(100000000000, 999999999999);
             // ⚠️ `findIdByBarcode()` et non `findByBarcode()` : ce dernier
             // ajoute 4 requêtes d'enrichissement (stock, lots…) qui ne
             // servent qu'à savoir SI le code-barres existe déjà.
-            $existing = $this->productModel->findIdByBarcode($barcode);
+            $existing = $this->productModel->findIdByBarcode(
+                $barcode,
+                $shopId !== null ? (int)$shopId : null
+            );
         } while ($existing !== null);
 
         return $barcode;
