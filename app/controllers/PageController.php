@@ -1695,6 +1695,8 @@ class PageController extends Controller
         if ($this->isSuperAdmin()) {
             $data['shops'] = (new \App\Models\Shop())->getAll();
         }
+        // Paramètres du programme de fidélité (globaux : société).
+        $data['fideliteParams'] = (new \App\Models\Fidelite())->getParametres();
         $this->render('parametres', $data);
     }
 
@@ -1706,6 +1708,53 @@ class PageController extends Controller
         $taxModel = new \App\Models\Tax();
         $taxes = $taxModel->getAll();
         $this->render('taxes', ['taxes' => $taxes]);
+    }
+
+    /**
+     * Page de suivi du programme de fidelite.
+     *
+     * Le solde est GLOBAL (tous magasins). Un caissier voit les comptes de
+     * SA boutique (filtre sur la boutique du dernier mouvement) ; le
+     * super_admin peut choisir la boutique a filtrer, comme /pages-bloquees.
+     */
+    public function fidelite()
+    {
+        if (!$this->isAdmin() && !$this->isSuperAdmin()) {
+            $this->redirectToLandingPage();
+        }
+
+        $fidelite = new \App\Models\Fidelite();
+
+        // Boutique cible (super_admin) : le solde reste global, le filtre ne
+        // porte que sur la boutique du dernier mouvement.
+        //
+        // ⚠️ `resolveTargetShopId()` renvoie TOUJOURS un int (0 = « pas de
+        //    filtre ») : on ne l'appelle que pour le super_admin, sinon le
+        //    caissier est déjà cantonne a sa boutique.
+        $shopId = $this->isSuperAdmin()
+            ? $this->resolveTargetShopId(
+                isset($_GET['shop_id']) && $_GET['shop_id'] !== '' ? $_GET['shop_id'] : null
+            )
+            : (int) $this->getShopId();
+
+        // 0 = pas de filtre boutique (tous les comptes).
+        if ($shopId <= 0) {
+            $shopId = $this->isSuperAdmin() ? null : (int) $this->getShopId();
+        }
+
+        $limit = min(200, max(10, (int) ($_GET['limit'] ?? 100)));
+        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+
+        $this->render('fidelite', [
+            'comptes'  => $fidelite->getComptes($shopId, $limit, $offset),
+            'total'    => $fidelite->countComptes($shopId),
+            'stats'    => $fidelite->getStats(),
+            'params'   => $fidelite->getParametres(),
+            'limit'    => $limit,
+            'offset'   => $offset,
+            'shopId'   => $shopId,
+            'shops'    => $this->isSuperAdmin() ? (new \App\Models\Shop())->getAll() : [],
+        ]);
     }
 
     public function categories()
