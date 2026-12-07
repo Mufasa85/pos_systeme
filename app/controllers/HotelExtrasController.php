@@ -232,6 +232,7 @@ class HotelExtrasController extends Controller
             //     déduction : on ne veut pas déduire le stock du produit A
             //     puis découvrir que le produit B est en rupture.
             $stockErrors = [];
+            $sessionShopId = $this->getShopId();
             foreach ($articles as $item) {
                 $produitId = (int)($item['produit_id'] ?? 0);
                 $qty       = (float)($item['quantite'] ?? 0);
@@ -239,12 +240,41 @@ class HotelExtrasController extends Controller
                     continue; // ligne invalide : ignorée plus bas (comme avant)
                 }
 
+                // ⚠️ GARDE DE BOUTIQUE (correction R9, migration
+                //    2026_12_05) : un extra consomme physiquement un
+                //    produit. Consommer le stock d'un produit d'une AUTRE
+                //    boutique viderait le stock de CETTE boutique et
+                //    laisserait la marchandise consommée chez l'autre.
+                $productRow = $db->fetch(
+                    'SELECT id, nom, shop_id FROM produits WHERE id = :id',
+                    [':id' => $produitId]
+                );
+                if (!$productRow) {
+                    $stockErrors[] = [
+                        'produit_id'   => $produitId,
+                        'nom'          => 'Produit #' . $produitId,
+                        'demande'      => $qty,
+                        'disponible'   => 0,
+                    ];
+                    continue;
+                }
+                if ($sessionShopId && (int)$productRow['shop_id'] !== (int)$sessionShopId) {
+                    // ⚠️ La transaction est OUVERTE (déduction FIFO +
+                    //    insertion des extras dans le même transaction) :
+                    //    il faut l'annuler avant de répondre, sinon la
+                    //    connexion rend le transaction ouverte.
+                    $pdo->rollBack();
+                    $this->status(400)->json([
+                        'success' => false,
+                        'error'   => 'produit_autre_boutique',
+                        'message' => 'Produit d\'une autre boutique : imputation refusée ('
+                            . $productRow['nom'] . ').',
+                    ]);
+                    return;
+                }
+
                 $available = $batchModel->getAvailableStock($produitId);
                 if ($available < $qty) {
-                    $productRow = $db->fetch(
-                        'SELECT nom FROM produits WHERE id = :id',
-                        [':id' => $produitId]
-                    );
                     $stockErrors[] = [
                         'produit_id'   => $produitId,
                         'nom'          => (string)($productRow['nom'] ?? ('Produit #' . $produitId)),
