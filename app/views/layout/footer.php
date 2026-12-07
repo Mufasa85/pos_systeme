@@ -305,6 +305,41 @@
             </div>
           </div>
 
+          <!-- Boutique de destination (super_admin) -->
+          <!--
+            ⚠️ Depuis la migration 2026_12_05, `produits.shop_id` est NOT
+               NULL : un produit DOIT être rattaché à une boutique (c'est
+               ce qui porte l'unicité du code-barres et ferme le trou
+               « deux lignes NULL avec le même code-barres »).
+
+               Un admin simple n'a rien à choisir : c'est SA boutique.
+               Le super_admin, lui, n'a pas de boutique de session : il
+               doit donc CHOISIR la boutique de destination, sinon la
+               création est refusée par l'API.
+
+               Le bloc est masqué par défaut et n'est affiché que pour le
+               super_admin (cf. `openProductModal()` dans app.js).
+          -->
+          <div id="product-shop-section" class="form-row" style="margin-top: 1rem; display: none;">
+            <div class="form-group" style="flex: 1; min-width: 100%;">
+              <label>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle; margin-right: 4px;">
+                  <path d="M3 9l1.5-5h15L21 9"></path>
+                  <path d="M4 9v11a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9"></path>
+                  <path d="M3 9h18"></path>
+                  <path d="M9 21v-6h6v6"></path>
+                </svg>
+                Boutique de destination
+              </label>
+              <select id="product-shop" required>
+                <option value="">— Choisir une boutique —</option>
+              </select>
+              <small style="color: var(--muted);">
+                Obligatoire : chaque boutique porte son propre code-barres.
+              </small>
+            </div>
+          </div>
+
           <!-- Stock -->
           <div style="background: var(--background); border-radius: var(--radius); padding: 1rem; margin-bottom: 1rem;">
             <h4 style="font-size: 0.85rem; font-weight: 600; color: var(--muted); margin-bottom: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em;">
@@ -1278,7 +1313,10 @@
          quand il met à jour le stock après une vente.
          cf. public/assets/js/catalogue-refresh-core.js -->
     <script src="/assets/js/catalogue-refresh-core.js?v=1.0.0999"></script>
-    <script src="/assets/js/app.js?v=1.0.9988999000999993"></script>
+    <script src="/assets/js/app.js?v=1.0.9988999000999995"></script>
+    <!-- Fidélité (caisse) : dépend de `posCart`, `APP_URL` et `formatCurrency`
+         définis par app.js → doit être chargé APRÈS app.js. -->
+    <script src="/assets/js/fidelite.js?v=1.0.3"></script>
     <!-- Brouillons de panier (caisse) : dépend de `posCart` et `APP_URL`
          défini par app.js / header.php → doit être chargé APRÈS app.js. -->
     <script src="/assets/js/caisse-brouillons.js?v=1.0.1999"></script>

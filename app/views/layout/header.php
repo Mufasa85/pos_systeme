@@ -618,6 +618,26 @@
           </a>
         <?php endif; ?>
 
+        <?php /* Fidélité — réserve aux administrateurs (comme « Utilisateurs »).
+                 La visibilité respecte la politique d'accès aux pages : le
+                 super_admin peut bloquer la page pour un admin précis, et le
+                 lien doit alors disparaître (règle du projet : pas de lien
+                 visible qui ne peut aboutir qu'à une redirection).
+
+                 ⚠️ Fallback RESTRICTIF (`?? false`) : c'est la convention des
+                 autres pages de la sidebar (rapports, categories, parametres).
+                 Un `?? true` laisserait le lien visible pour un utilisateur
+                 dont la page est bloquée. */ ?>
+        <?php if (isset($_SESSION['role']) && in_array($_SESSION['role'], ['admin', 'super_admin']) && ($pageVisibility['fidelite'] ?? false)): ?>
+          <a href="/fidelite" class="nav-item <?= $currentPage == 'fidelite' ? 'active' : '' ?>">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="8" r="6"></circle>
+              <path d="M9.5 13.5L8 21l4-2 4 2-1.5-7.5"></path>
+            </svg>
+            <span>Fidélité</span>
+          </a>
+        <?php endif; ?>
+
         <?php if (isset($_SESSION['role']) && in_array($_SESSION['role'], ['admin', 'super_admin']) && ($pageVisibility['utilisateurs'] ?? false)): ?>
           <a href="/utilisateurs" class="nav-item <?= $currentPage == 'utilisateurs' ? 'active' : '' ?>">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
