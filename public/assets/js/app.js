@@ -450,7 +450,14 @@ const posCart = {
                 if (!barcode) return;
                 // ⚠️ Le produit peut être sur une page du catalogue qui n'a
                 // pas encore été chargée : on interroge alors le serveur
-                // (le code-barres est indexé en UNIQUE → 0,2 ms).
+                // (le code-barres est indexé → 0,2 ms).
+                //
+                // ⚠️ ATTENTION (migration 2026_12_05) : le code-barres
+                //    n'est plus unique globalement. Le catalogue en mémoire
+                //    ne contient QUE les produits de MA boutique, donc
+                //    `known` ne peut être qu'un produit de ma boutique :
+                //    le risque de vendre le produit d'une autre boutique
+                //    est écarté ici aussi.
                 const known = this.allProducts.find(p => p.code_barres === barcode);
                 if (known) {
                     e.preventDefault();
@@ -1059,16 +1066,40 @@ const posCart = {
      * catalogue est chargé par blocs, donc un article scanné peut
      * appartenir à une page pas encore téléchargée.
      *
-     * Le code-barres est indexé en UNIQUE : la recherche est instantanée
-     * (0,2 ms mesuré), quel que soit le nombre de produits.
+     * ⚠️ SCOPÉ À LA BOUTIQUE (migration 2026_12_05) : le code-barres
+     *    n'est plus unique globalement. Le serveur renvoie :
+     *      - 404 : le code n'existe PAS dans ma boutique (il peut exister
+     *        dans une autre) → message explicite, RIEN n'est ajouté au
+     *        panier ;
+     *      - 409 : le code existe dans PLUSIEURS boutiques (cas du
+     *        super_admin) → un CHOIX est demandé, on ne devine pas.
      */
     async addToCartByBarcode(barcode) {
         try {
             const res = await fetch(APP_URL + '/api/produit?code_barres=' + encodeURIComponent(barcode));
-            if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+
+            if (res.status === 409 && data.error === 'code_barres_ambigu') {
+                // Le super_admin doit choisir la boutique : on ne vend pas
+                // le produit d'une boutique au hasard.
+                this.handleAmbiguousBarcode(data, barcode);
                 return;
             }
-            const product = await res.json();
+
+            if (!res.ok) {
+                if (typeof showCaisseToast === 'function') {
+                    showCaisseToast(
+                        'Code-barres introuvable dans votre boutique',
+                        'error',
+                        4000
+                    );
+                } else {
+                    alert('Code-barres introuvable dans votre boutique');
+                }
+                return;
+            }
+
+            const product = data;
             if (!product || !product.id) {
                 return;
             }
@@ -1089,6 +1120,32 @@ const posCart = {
         } catch (e) {
             console.error('addToCartByBarcode failed:', e);
         }
+    },
+
+    /**
+     * Cas « le code-barres existe dans plusieurs boutiques » (super_admin).
+     *
+     * ⚠️ Aucun produit n'est ajouté au panier tant que le choix n'est
+     *    pas fait : deviner la boutique, c'est risquer de vendre le
+     *    mauvais produit (le bug que la migration 2026_12_05 corrige).
+     *
+     * @param {object} data    Réponse 409 du serveur (`matches`)
+     * @param {string} barcode Code-barres scanné
+     */
+    handleAmbiguousBarcode(data, barcode) {
+        const matches = Array.isArray(data.matches) ? data.matches : [];
+
+        if (typeof showCaisseToast !== 'function') {
+            alert('Ce code-barres existe dans plusieurs boutiques : ' +
+                matches.map(m => m.shop_name || ('boutique ' + m.shop_id)).join(', '));
+            return;
+        }
+
+        const liste = matches
+            .map(m => (m.shop_name || 'Boutique ' + m.shop_id) + ' — ' + m.nom)
+            .join(' | ');
+
+        showCaisseToast('Code-barres présent dans plusieurs boutiques : ' + liste, 'error', 8000);
     },
 
     // Ajouter un produit au panier (gère le cas des produits au poids)
@@ -1250,6 +1307,33 @@ const posCart = {
         this.clientNumber = '';
         this.currentClient = null;
         this.currentSejour = null;
+
+        // ⚠️ Les totaux repartent de zéro : sans ça, le panier vide
+        //    afficherait encore le TTC et le NET À PAYER de la vente
+        //    précédente (et le Total à payer de la calculatrice).
+        //    La forme est celle de `calculateCartTotals()`.
+        this.currentTotals = {
+            sous_total_ht: 0,
+            tva: 0,
+            total: 0,
+            taxe_specifique: 0
+        };
+
+        // ⚠️ La remise en points repart de zéro aussi : le client de la
+        //    vente précédente ne doit pas « laisser » une remise appliquée
+        //    sur la vente suivante. cf. Fidelite.resetApresVente().
+        if (typeof Fidelite !== 'undefined' && typeof Fidelite.resetApresVente === 'function') {
+            Fidelite.resetApresVente();
+        }
+
+        // ⚠️ La calculatrice repart de zéro : sans ça, le vendeur
+        //    retrouverait le montant encaissé de la vente précédente dans
+        //    le champ « Montant donné par le client ».
+        if (typeof window.CaisseCalculatrice !== 'undefined'
+            && typeof window.CaisseCalculatrice.reset === 'function') {
+            window.CaisseCalculatrice.reset();
+        }
+
         // Le panier repart de zéro : le brouillon restauré n'est plus le
         // contexte de la prochaine vente (il reste 'ouvert' côté serveur,
         // donc toujours reprenable).
@@ -1493,7 +1577,65 @@ const posCart = {
             if (totalUsdEl) {
                 totalUsdEl.textContent = '≈ $' + totalUsd.toFixed(2) + ' USD';
             }
+
+            // ── Fidélité : lignes de remise et de net à payer ───────────────
+            // ⚠️ `this.currentTotals.total` n'est JAMAIS modifié : c'est le
+            //    montant FACTURÉ (celui de la DGI). Les points sont un mode
+            //    de règlement : ils s'affichent à côté, pas à la place.
+            this.majAffichageFidelite();
         }
+    },
+
+    /**
+     * Affiche la remise en points et le net à payer dans le panier.
+     *
+     * ⚠️ Ne modifie JAMAIS `currentTotals.total` : ce montant part dans le
+     * payload DGI (`amount`) et sert de référence au contrôle de la somme des
+     * paiements. C'est le TTC facturé, pas le net à payer.
+     */
+    majAffichageFidelite() {
+        const zone = document.getElementById('cart-fidelite');
+        if (!zone) return;
+
+        if (typeof Fidelite === 'undefined' || !Fidelite.actif || Fidelite.pointsUtilises <= 0) {
+            zone.style.display = 'none';
+            zone.innerHTML = '';
+
+            // On retire le barrage du TTC : sans points, le TTC affiché est
+            // bien le montant à payer (comportement d'origine).
+            const row = document.getElementById('cart-total-row');
+            if (row) {
+                row.classList.remove('has-fidelite');
+                const label = row.querySelector('span:first-child');
+                if (label) label.textContent = 'TOTAL TTC';
+            }
+            return;
+        }
+
+        const remise = Fidelite.valeurRemise();
+        const net = Fidelite.netAPayer();
+
+        // ── Le TTC facturé est BARRÉ en rouge ──────────────────────────
+        // Il reste le montant facturé (DGI), mais le vendeur doit voir
+        // d'un coup d'œil que ce n'est PAS ce que le client donne.
+        const totalRow = document.getElementById('cart-total-row');
+        if (totalRow) {
+            totalRow.classList.add('has-fidelite');
+            const label = totalRow.querySelector('span:first-child');
+            if (label) label.textContent = 'TOTAL TTC (facturé)';
+        }
+
+        zone.style.display = 'block';
+        zone.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; color: #166534; margin-top: 6px;">
+                <span>Points fidélité (${Fidelite.pointsUtilises} pts)</span>
+                <span style="font-weight: 600;">− ${formatCurrency(remise)}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.9rem; font-weight: 700; color: #0f172a; border-top: 1px solid #e2e8f0; margin-top: 6px; padding-top: 6px;">
+                <span>NET À PAYER</span>
+                <span style="font-size: 1.05rem; color: #0B5E88;">${formatCurrency(net)}</span>
+            </div>
+        `;
     },
 
     // Appeler l'API DGI pour valider la facture
@@ -1545,6 +1687,20 @@ const posCart = {
             const payments = this.currentPayments?.length > 0 ? this.currentPayments : [{ type: (document.getElementById('modal-payment-type') || document.getElementById('payment-type'))?.value || 'ESPECES', amount: this.currentTotals.total }];
             const paymentType = payments[0]?.type || 'ESPECES';
 
+            // ⚠️ FIDÉLITÉ — RETRAIT DE LA LIGNE « FIDELITE » DU PAYLOAD DGI
+            //
+            // Les modes de paiement acceptés par la DGI sont un ENUM FERMÉ
+            // (ESPECES, MOBILEMONEY, CARTEBANCAIRE, VIREMENT, CREDIT,
+            // CHEQUES — cf. tests/Fixtures/dgi_report_sample.json) et le
+            // rapport Z vérifie `Σ paiements == TTC` : un mode inconnu y
+            // déclencherait un warning (« La somme des paiements ... diffère
+            // du total global »).
+            //
+            // La remise en points est donc tracée UNIQUEMENT côté POS : la
+            // DGI voit un encaissement normal du montant total de la
+            // facture, et le client règle la différence avec ses points.
+            const dgiPayments = payments.filter(p => String(p.type).toUpperCase() !== 'FIDELITE');
+
             // Récupérer le type de client (via le modal ou les champs directs)
             const clientTypeSelect = document.getElementById('modal-client-type');
             console.warn(acheteurTypeInitiales)
@@ -1588,7 +1744,9 @@ const posCart = {
                 ref_facture: refFacture,
                 exoneration: exoneration,
                 // payment_type: paymentType,
-                payments: payments,
+                // ⚠️ `dgiPayments` et non `payments` : la ligne FIDELITE est
+                // retirée (cf. le commentaire juste au-dessus).
+                payments: dgiPayments,
                 rate: (typeof USD_RATE !== 'undefined') ? USD_RATE : 0,
                 articles: this.items.map(item => {
                     const itemPrice = parseFloat(item.prix) || 0;
@@ -1938,8 +2096,14 @@ const posCart = {
             const paymentsTotal = payments.reduce((sum, p) => sum + p.amount, 0);
             paymentsHtml += `<div style="border-top: 1px dashed #ccc; margin-top: 6px; padding-top: 6px;">`;
             payments.forEach(p => {
+                // La ligne « Points fidélité » porte le nombre de points :
+                // le client doit voir ce qu'il a dépensé, pas seulement la
+                // contrepartie en Fc.
+                const detail = String(p.type).toUpperCase() === 'FIDELITE' && p.points
+                    ? ` (${p.points} pts)`
+                    : '';
                 paymentsHtml += `<div class="receipt-total-row" style="font-size: 11px; color: #555;">
-                    <span>${getPaymentTypeLabel(p.type)} :</span>
+                    <span>${getPaymentTypeLabel(p.type)}${detail} :</span>
                     <span>${p.amount.toFixed(2)} Fc</span>
                 </div>`;
             });
@@ -1949,6 +2113,23 @@ const posCart = {
                     <span>${(paymentsTotal - totalTTC).toFixed(2)} Fc</span>
                 </div>`;
             }
+
+            // ── Fidélité : le NET À PAYER ───────────────────────────────
+            // Le TOTAL TTC facturé reste affiché tel quel (c'est le
+            // montant de la DGI). On rappelle ici ce que le client a
+            // réellement donné, déduit de la remise en points.
+            const remiseFidelite = payments
+                .filter(p => String(p.type).toUpperCase() === 'FIDELITE')
+                .reduce((s, p) => s + (p.amount || 0), 0);
+
+            if (remiseFidelite > 0) {
+                const netAPayer = totalTTC - remiseFidelite;
+                paymentsHtml += `<div class="receipt-total-row" style="font-size: 11px; color: #0B5E88; font-weight: 700; border-top: 1px solid #ddd; margin-top: 3px; padding-top: 3px;">
+                    <span>NET À PAYER :</span>
+                    <span>${netAPayer.toFixed(2)} Fc</span>
+                </div>`;
+            }
+
             paymentsHtml += `</div>`;
         } else {
             const paymentTypeSelect = document.getElementById('modal-payment-type') || document.getElementById('payment-type');
@@ -2364,6 +2545,12 @@ const posCart = {
                     // ISF réellement utilisé pour l'enregistrement DGI : c'est la
                     // clé de recherche de la facture, il doit être figé tel quel.
                     store_isf: STORE_INFO.isf || '',
+                    // ⚠️ Les paiements ici INCLUENT la ligne FIDELITE (le
+                    // module Fidelite l'ajoute dans `getModalPayments()`).
+                    // C'est voulu : le serveur recalcule et valide les points
+                    // utilisés, et `Σ payments == total` doit rester vrai.
+                    // Le payload DGI, lui, ne contient QUE l'argent
+                    // (cf. `dgiPayments` dans validateWithDGI).
                     payments: this.currentPayments?.length > 0 ? this.currentPayments : [{ type: (document.getElementById('modal-payment-type') || document.getElementById('payment-type'))?.value || 'ESPECES', amount: this.currentTotals.total }],
                     dgi_data: {
                         dateDGI: dgiResponse.data ? dgiResponse.data.dateDGI : null,
@@ -2593,6 +2780,7 @@ const posCart = {
                         </div>
 
                         ${(dgiResponse.data?.remise != null && parseFloat(dgiResponse.data.remise) !== 0) ? `<div class="receipt-total-row" style="font-size: 11px; color: #555;"><span>Remise :</span><span>${parseFloat(dgiResponse.data.remise).toFixed(2)} Fc</span></div>` : ''}
+                        ${this.getFideliteReceiptHtml()}
                         ${this.getPaymentInfoHtml(dgiResponse)}
                          ${isHomologuee ? `<div style="margin: 10px 0; font-size: 11px; color: #333; border: 1px dashed #ccc; padding: 8px; border-radius: 4px; text-align: center;">
                             ISF : ${dgiResponse.data?.isf}
@@ -2702,6 +2890,15 @@ const posCart = {
         formData.append('taxe_specifique_type', $('#product-taxe-specifique-type').value || '%');
         formData.append('taxe_specifique_value', $('#product-taxe-specifique-value').value || 0);
         formData.append('date_expiration', $('#product-expiration-date').value || '');
+
+        // ⚠️ BOUTIQUE DE DESTINATION (migration 2026_12_05) : un produit
+        //    doit être rattaché à une boutique. Le sélecteur n'est affiché
+        //    que pour le super_admin (les autres ont leur boutique de
+        //    session), donc on ne l'envoie que s'il est renseigné.
+        const shopSelect = $('#product-shop');
+        if (shopSelect && shopSelect.value) {
+            formData.append('shop_id', shopSelect.value);
+        }
         if ($('#product-image').files[0]) {
             formData.append('image', $('#product-image').files[0]);
         }
@@ -2764,7 +2961,20 @@ function editProduct(product) {
 
 function setProductForm(product) {
     $('#product-id').value = product.id;
-    $('#product-modal-title').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px; vertical-align: middle;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>Modifier le produit';
+    $('#product-modal-title').innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px; vertical-align: middle;"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>Modifier le produit';
+
+    // ⚠️ BOUTIQUE (migration 2026_12_05) : en MODIFICATION, la boutique du
+    //    produit est IMMUABLE (c'est elle qui porte l'unicité du
+    //    code-barres et le rattachement des lots). Le sélecteur est donc
+    //    masqué, et le produit courant est préselectionné pour l'affichage.
+    const shopSection = $('#product-shop-section');
+    const shopSelect = $('#product-shop');
+    if (shopSection && shopSelect) {
+        shopSection.style.display = 'none';
+        shopSelect.disabled = true;
+        shopSelect.value = product.shop_id || '';
+    }
+
     $('#product-barcode').value = product.code_barres;
     $('#product-name').value = product.nom;
     $('#product-price').value = product.prix;
@@ -3856,6 +4066,24 @@ function openProductModal() {
     stockInput.placeholder = 'Stock initial';
     stockInput.value = '';
 
+    // ⚠️ BOUTIQUE DE DESTINATION (migration 2026_12_05) : un produit
+    //    DOIT être rattaché à une boutique (`produits.shop_id` NOT NULL).
+    //    Le super_admin n'a pas de boutique de session : il doit choisir.
+    //    Un admin simple n'a rien à choisir (c'est SA boutique).
+    const shopSection = $('#product-shop-section');
+    const shopSelect = $('#product-shop');
+    if (shopSection && shopSelect) {
+        const isSuperAdmin = CURRENT_USER && CURRENT_USER.role === 'super_admin';
+        shopSection.style.display = isSuperAdmin ? 'flex' : 'none';
+        if (isSuperAdmin) {
+            shopSelect.disabled = false;
+            loadShopsForProductForm();
+        } else {
+            shopSelect.disabled = true;
+            shopSelect.value = '';
+        }
+    }
+
     // Fige sur le groupe A si le magasin n'est pas homologue DGI
     applyTaxGroupHomologationLock();
 
@@ -3866,6 +4094,38 @@ function openProductModal() {
         });
     } else {
         $('#product-modal').classList.add('active');
+    }
+}
+
+// ⚠️ Renseigne le sélecteur « Boutique de destination » du modal produit.
+// La route /api/shops est réservée au super_admin : c'est le seul cas
+// où le sélecteur est affiché.
+let productFormShopsLoaded = false;
+
+async function loadShopsForProductForm() {
+    if (productFormShopsLoaded) return;
+    const select = $('#product-shop');
+    if (!select) return;
+
+    try {
+        const res = await fetch(APP_URL + '/api/shops');
+        if (!res.ok) return;
+
+        const shops = await res.json();
+        if (!Array.isArray(shops)) return;
+
+        select.innerHTML = '<option value="">— Choisir une boutique —</option>';
+        shops.forEach(shop => {
+            const option = document.createElement('option');
+            option.value = shop.id;
+            option.textContent = shop.nom + (shop.actif ? '' : ' (désactivée)');
+            option.disabled = !shop.actif;
+            select.appendChild(option);
+        });
+
+        productFormShopsLoaded = true;
+    } catch (e) {
+        console.error('Erreur chargement boutiques (modal produit):', e);
     }
 }
 
@@ -5342,11 +5602,30 @@ function openInvoiceInfoModal() {
     // Récupérer TOUTES les infos depuis les champs du panier
     const invoiceType = document.getElementById('invoice-type')?.value || 'FV';
     const invoiceRef = document.getElementById('invoice-ref')?.value || '';
-    const clientNom = document.getElementById('client-nom')?.value || (posCart.currentClient?.nom || '');
-    const clientNumero = document.getElementById('client-number')?.value || (posCart.clientNumber || '');
-    const clientTypeId = document.getElementById('client-type')?.value || (posCart.currentClient?.type_id || '');
-    const clientNif = document.getElementById('client-nif')?.value || (posCart.currentClient?.nif || '');
-    const clientAddress = document.getElementById('client-address')?.value || (posCart.currentClient?.adresse || '');
+
+    // ⚠️ Le client de RÉFÉRENCE est `posCart.currentClient` : c'est celui
+    //    pour lequel le caissier a identifié la fiche et appliqué les
+    //    points de fidélité. Les champs de la barre du panier
+    //    (`#client-nom`, `#client-number`…) ne sont pas toujours
+    //    renseignés — notamment quand le client a été choisi dans le
+    //    modal de recherche (le cas du vendeur qui ouvre la calculatrice
+    //    après avoir appliqué des points).
+    //
+    //    On donne donc la PRIORITÉ au client sélectionné, et on ne se
+    //    rabat sur les champs du panier que s'il n'y en a pas.
+    const clientCourant = posCart.currentClient || null;
+
+    const clientNom = clientCourant?.nom_client || clientCourant?.nom
+        || document.getElementById('client-nom')?.value || '';
+    const clientNumero = clientCourant?.numero
+        || document.getElementById('client-number')?.value
+        || posCart.clientNumber || '';
+    const clientTypeId = clientCourant?.type_id
+        || document.getElementById('client-type')?.value || '';
+    const clientNif = clientCourant?.nif
+        || document.getElementById('client-nif')?.value || '';
+    const clientAddress = clientCourant?.adresse
+        || document.getElementById('client-address')?.value || '';
 
     const isAdmin = typeof CURRENT_USER !== 'undefined' && ['admin', 'super_admin'].includes(CURRENT_USER.role);
     if (isAdmin) {
@@ -5406,12 +5685,122 @@ function closeInvoiceInfoModal() {
 
 // ==================== MODAL MULTI-PAIEMENT ====================
 
+/**
+ * Le montant de référence du règlement dans le modal de facturation.
+ *
+ * ⚠️ Le TTC facturé ne change JAMAIS. Quand des points sont appliqués,
+ *    le montant que le client donne est le NET À PAYER (TTC − remise) :
+ *    c'est sur ce montant que le vendeur saisit l'encaissement, et c'est
+ *    sur ce montant que le modal compare la somme des paiements.
+ *
+ *    Sans points appliqués, c'est le TTC : le comportement d'origine est
+ *    alors rigoureusement inchangé.
+ *
+ * @returns {{reference:number, total:number, remise:number, net:number, actif:boolean}}
+ */
+function getMontantReferenceReglement() {
+    const total = posCart.currentTotals?.total || 0;
+
+    if (typeof Fidelite === 'undefined' || !Fidelite.actif || !(Fidelite.pointsUtilises > 0)) {
+        return { reference: total, total: total, remise: 0, net: total, actif: false };
+    }
+
+    const remise = Fidelite.valeurRemise();
+    const net = Fidelite.netAPayer();
+
+    return { reference: net, total: total, remise: remise, net: net, actif: true };
+}
+
+/**
+ * Affiche le bloc « TTC facturé (barré) + NET À PAYER » du modal.
+ *
+ * @param {{total:number, remise:number, net:number, actif:boolean}} m
+ */
+function majModalFideliteTotaux(m) {
+    const box = document.getElementById('modal-fidelite-totaux');
+    if (!box) return;
+
+    box.style.display = m.actif ? 'block' : 'none';
+    if (!m.actif) return;
+
+    const ttc = document.getElementById('modal-fidelite-ttc');
+    const net = document.getElementById('modal-fidelite-net');
+    if (ttc) ttc.textContent = formatCurrency(m.total);
+    if (net) net.textContent = formatCurrency(m.net);
+}
+
+/**
+ * Le montant « automatique » de la ligne de paiement, c'est-à-dire
+ * celui que le SYSTÈME propose au vendeur (le TTC, ou le net à payer si
+ * des points sont appliqués).
+ *
+ * ⚠️ On le MÉMORISE : c'est la seule façon de savoir si le vendeur a
+ *    modifié la ligne à la main. Au moment où la remise change, le net à
+ *    payer est déjà le nouveau — on ne peut donc pas le recomparer à la
+ *    saisie. On compare à la valeur d'AUTORD.
+ *
+ * @type {number|null}
+ */
+let modalMontantAuto = null;
+
+/**
+ * Recalcule le règlement du modal après un changement de remise.
+ *
+ * ⚠️ Le montant de la ligne de paiement est MIS À JOUR sur le net à
+ *    payer quand des points sont appliqués. Sans cela, le vendeur qui
+ *    choisit « Utiliser le maximum » après l'ouverture du modal
+ *    verrait « reste à payer : 50 000 Fc » alors que le client ne doit
+ *    donner que le net.
+ *
+ *    ⚠️ On n'écrase PAS une saisie faite à la main : si le montant
+ *    saisi diffère du montant auto, le vendeur l'a corrigé — on se
+ *    contente alors de recalculer le « reste à payer ».
+ */
+function majModalReglementFidelite() {
+    const list = document.getElementById('modal-payments-list');
+    if (!list) return;
+
+    const m = getMontantReferenceReglement();
+    majModalFideliteTotaux(m);
+
+    const lines = list.querySelectorAll('.modal-payment-line');
+
+    // Une seule ligne, encore à son montant automatique → on la met à
+    // jour. Sinon (plusieurs lignes, ou montant saisi à la main), on ne
+    // touche à rien : seul le « reste à payer » est recalculé.
+    if (lines.length === 1) {
+        const input = lines[0].querySelector('.modal-payment-amount');
+        if (input) {
+            const saisie = parseFloat(input.value) || 0;
+            const autoAvant = modalMontantAuto;
+            const toucheParLeVendeur = autoAvant === null
+                || Math.abs(saisie - autoAvant) > 0.001;
+
+            if (!toucheParLeVendeur) {
+                input.value = m.reference > 0 ? m.reference.toFixed(2) : '';
+                modalMontantAuto = m.reference;
+            }
+        }
+    }
+
+    calculateModalPayments();
+}
+
 function initModalPayments() {
     const list = document.getElementById('modal-payments-list');
     if (!list) return;
     list.innerHTML = '';
-    const total = posCart.currentTotals?.total || 0;
-    addModalPaymentLine('ESPECES', total);
+
+    // Le montant proposé au vendeur est le NET À PAYER quand des points
+    // sont appliqués (c'est ce que le client donne), le TTC sinon.
+    const m = getMontantReferenceReglement();
+    majModalFideliteTotaux(m);
+
+    // On mémorise le montant « automatique » : c'est la référence pour
+    // détecter une saisie manuelle du vendeur (cf. majModalReglementFidelite).
+    modalMontantAuto = m.reference;
+
+    addModalPaymentLine('ESPECES', m.reference);
 }
 
 function addModalPaymentLine(type = 'ESPECES', amount = 0) {
@@ -5419,6 +5808,15 @@ function addModalPaymentLine(type = 'ESPECES', amount = 0) {
     if (!list) return;
     const maxLines = 6;
     if (list.children.length >= maxLines) return;
+
+    // ⚠️ Une ligne ajoutée à la main : il n'y a plus de montant
+    // « automatique » unique — on invalide la référence (cf.
+    // majModalReglementFidelite), sinon une remise qui changerait
+    // écraserait la saisie du vendeur.
+    if (list.children.length > 0) {
+        modalMontantAuto = null;
+    }
+
     const line = document.createElement('div');
     line.className = 'modal-payment-line';
     line.style.cssText = 'display: grid; grid-template-columns: 1fr 100px 28px; gap: 8px; align-items: end;';
@@ -5458,6 +5856,10 @@ function updateAddPaymentButton() {
 function removeModalPaymentLine(btn) {
     const line = btn.closest('.modal-payment-line');
     if (line) line.remove();
+
+    // La structure a changé : plus de montant « automatique » unique.
+    modalMontantAuto = null;
+
     updateModalPaymentRemoveButtons();
     updateAddPaymentButton();
     calculateModalPayments();
@@ -5481,8 +5883,16 @@ function calculateModalPayments() {
         total += amount;
         payments.push({ type, amount });
     });
-    const cartTotal = posCart.currentTotals?.total || 0;
-    const diff = total - cartTotal;
+
+    // ⚠️ La référence est le NET À PAYER quand des points sont appliqués :
+    //    le vendeur encaisse le net (la différence est réglée en points).
+    //    Sans points, c'est le TTC (comportement d'origine).
+    const m = getMontantReferenceReglement();
+    const diff = total - m.reference;
+
+    // On garde le bloc « TTC barré + net à payer » à jour.
+    majModalFideliteTotaux(m);
+
     const summary = document.getElementById('modal-payment-summary');
     const summaryLabel = document.getElementById('modal-payment-summary-label');
     const summaryAmount = document.getElementById('modal-payment-summary-amount');
@@ -5516,6 +5926,19 @@ function getModalPayments() {
         const amount = parseFloat(line.querySelector('.modal-payment-amount')?.value) || 0;
         if (amount > 0) payments.push({ type, amount });
     });
+
+    // ── Fidélité : la ligne de règlement en points ──────────────────────
+    // Elle n'est PAS dans la liste des lignes du modal : elle est calculée
+    // par le module Fidelite (à partir du solde du client et du plafond).
+    // On l'ajoute ici pour que la somme des paiements reste égale au TTC.
+    if (typeof Fidelite !== 'undefined' && Fidelite.actif && Fidelite.pointsUtilises > 0) {
+        payments.push({
+            type: 'FIDELITE',
+            amount: Fidelite.valeurRemise(),
+            points: Fidelite.pointsUtilises
+        });
+    }
+
     return payments;
 }
 
@@ -5594,7 +6017,10 @@ function getPaymentTypeLabel(type) {
         VIREMENT: 'Virement',
         CREDIT: 'Crédit',
         CHEQUES: 'Chèques',
-        AUTRE: 'Autres'
+        AUTRE: 'Autres',
+        // Fidélité : la remise en points est un mode de règlement (pas une
+        // remise fiscale). Elle n'est jamais envoyée à la DGI.
+        FIDELITE: 'Points fidélité'
     };
     return labels[type] || type;
 }
@@ -5764,6 +6190,28 @@ async function searchClientFromModal() {
             if (typeof posCart !== 'undefined' && posCart) {
                 posCart.currentClient = data.client;
                 posCart.clientNumber = data.client.numero;
+            }
+
+            // ⚠️ On synchronise les champs de la BARRE DU PANIER : sans
+            //    ça, le ticket et la facture imprimée montreraient un
+            //    client vide (ces champs sont lus au moment de l'émission,
+            //    pas depuis `posCart.currentClient`).
+            const barreNumero = document.getElementById('client-number');
+            if (barreNumero) barreNumero.value = data.client.numero || '';
+            const barreNom = document.getElementById('client-nom');
+            if (barreNom) barreNom.value = data.client.nom_client || '';
+            const barreNif = document.getElementById('client-nif');
+            if (barreNif) barreNif.value = data.client.nif || '';
+            const barreAdresse = document.getElementById('client-address');
+            if (barreAdresse) barreAdresse.value = data.client.adresse || '';
+            const barreType = document.getElementById('client-type');
+            if (barreType) barreType.value = data.client.type_id || '';
+
+            // Fidélité : charger le solde du client identifié.
+            // Le module `Fidelite` est chargé après app.js : on teste donc
+            // sa présence avant de l'appeler.
+            if (typeof Fidelite !== 'undefined') {
+                await onFideliteClientIdentifie(data.client.id);
             }
             showModalClientMessage('Client trouvé: ' + data.client.nom_client, 'success');
         } else {
