@@ -117,6 +117,55 @@
         }
     }
 
+    /**
+     * Arrondit un montant au centime SUPÉRIEUR.
+     *
+     * ⚠️ Pourquoi pas `round2` (arrondi au plus proche) ? Quand la
+     *    calculatrice est en mode USD, le montant saisi est arrondi au
+     *    centime, puis reconverti en Fc. L'arrondi au plus proche peut
+     *    alors PERDRE quelques Fc : le client a donné exactement le bon
+     *    montant, mais la calculatrice affiche « il manque 6,10 Fc ».
+     *    Arrondir au centime supérieur garantit que le montant saisi
+     *    couvre bien le net à payer.
+     *
+     * @param {number} value Montant en USD
+     * @returns {number} Montant arrondi au centime supérieur
+     */
+    function ceilCenti(value) {
+        var v = core.toNumber(value);
+        if (!isFinite(v) || v <= 0) return 0;
+        // Le petit epsilon absorb les artefacts de virgule flottante
+        // (ex. 0.04 → 4.000000000000001 → on ne veut pas 0.05).
+        return Math.ceil(v * 100 - 1e-6) / 100;
+    }
+
+    // ── Fidélité : le montant que le client doit réellement donner ────
+    /**
+     * Renvoie l'état de la remise en points appliquée au panier.
+     *
+     * ⚠️ Le TTC facturé ne change JAMAIS (`currentTotals.total` part à la
+     * DGI et sert de référence au contrôle `Σ paiements == TTC`). Quand des
+     * points sont appliqués, le montant que le client donne est le NET À
+     * PAYER = TTC − remise.
+     *
+     * @returns {{active:boolean, remise:number, net:number, total:number}}
+     */
+    function getFideliteState() {
+        var totalFc = (typeof posCart !== 'undefined' && posCart.currentTotals)
+            ? (parseFloat(posCart.currentTotals.total) || 0)
+            : 0;
+
+        // Sans le module Fidélité, ou sans points appliqués : rien à faire.
+        if (typeof Fidelite === 'undefined' || !Fidelite.actif || !(Fidelite.pointsUtilises > 0)) {
+            return { active: false, remise: 0, net: totalFc, total: totalFc };
+        }
+
+        var remise = core.toNumber(Fidelite.valeurRemise());
+        var net = core.toNumber(Fidelite.netAPayer());
+
+        return { active: true, remise: remise, net: net, total: totalFc };
+    }
+
     // ── Calcul ─────────────────────────────────────────────────────────
     /**
      * Garde de séquence : plusieurs appels asynchrones peuvent se répondre
@@ -132,8 +181,32 @@
         var received = core.toNumber($('#calcx-received') ? $('#calcx-received').value : 0);
         var seq = ++calcSeq;
 
-        // Total à payer
+        // ── Fidélité ──────────────────────────────────────────────────
+        // Le change se calcule sur le NET À PAYER quand des points sont
+        // appliqués (le client ne donne pas le TTC). Sans points, c'est
+        // le TTC — le comportement est alors rigoureusement inchangé.
+        var fid = getFideliteState();
+        var montantDu = fid.active ? fid.net : totalFc;
+
+        // Affichage : TTC facturé (barré) + net à payer
+        var recap = $('.calcx-recap');
+        var fidBox = $('#calcx-fidelite');
+        var recapLabel = $('#calcx-recap-label');
+        if (recap) recap.classList.toggle('has-fidelite', fid.active);
+        if (fidBox) fidBox.style.display = fid.active ? 'block' : 'none';
+        if (recapLabel) {
+            recapLabel.textContent = fid.active ? 'Total facturé (TTC)' : 'Total à payer';
+        }
         setText('#calcx-total', fmt(totalFc) + ' Fc');
+        setText('#calcx-fidelite-remise', fmt(fid.remise) + ' Fc');
+        setText('#calcx-fidelite-net', fmt(fid.net) + ' Fc');
+
+        // Le bloc résultat annonce le montant à recevoir : c'est le NET À
+        // PAYER quand des points sont appliqués, le TTC sinon.
+        var outTotalLabel = $('#calcx-out-total-label');
+        if (outTotalLabel) {
+            outTotalLabel.textContent = fid.active ? 'Net à payer' : 'Total à payer';
+        }
 
         var hasCart = totalFc > 0;
         var emptyEl = $('#calcx-empty');
@@ -167,9 +240,12 @@
                 return;
             }
 
-            setText('#calcx-total-usd', '≈ $' + fmt(totalFc / payload.rate) + ' USD');
+            // ⚠️ Le montant de référence est le NET À PAYER quand des points
+            // sont appliqués (`montantDu`), sinon le TTC. Le TTC facturé
+            // reste affiché : c'est ce qui part à la DGI.
+            setText('#calcx-total-usd', '≈ $' + fmt(montantDu / payload.rate) + ' USD');
 
-            var r = core.computeChange(received, state.unit, payload.rate, totalFc);
+            var r = core.computeChange(received, state.unit, payload.rate, montantDu);
 
             setText('#calcx-out-received',
                 state.unit === 'usd' ? (fmt(r.receivedFc) + ' Fc') : (fmt(r.receivedFc) + ' Fc'));
@@ -189,6 +265,18 @@
                 if (rowChange) rowChange.style.display = 'none';
                 if (rowChangeUsd) rowChangeUsd.style.display = 'none';
                 if (rowMissing) rowMissing.style.display = '';
+
+                // Si le vendeur n'a rien saisi, on ne dit pas « il manque
+                // 70 000 » : on rappelle le montant à encaisser. Le
+                // message d'insuffisance n'a de sens qu'une fois un
+                // montant saisi.
+                var missingLabel = $('#calcx-missing-label');
+                var rienSaisi = !(received > 0);
+                if (missingLabel) {
+                    missingLabel.textContent = rienSaisi
+                        ? 'MONTANT À ENCAISSER'
+                        : 'MONTANT INSUFFISANT — il manque';
+                }
                 setText('#calcx-out-missing', fmt(r.missingFc) + ' Fc');
             }
         });
@@ -263,6 +351,45 @@
         var received = $('#calcx-received');
         if (received) received.addEventListener('input', function () { updateResults(); });
 
+        // ── Fidélité : bouton « Encaisser le net à payer » ─────────────
+        // Pré-remplit le montant reçu avec le net à payer (le montant que
+        // le client donne réellement). Le vendeur garde la main : il voit
+        // le change calculé et valide.
+        var fillBtn = $('#calcx-fidelite-fill');
+        if (fillBtn) {
+            fillBtn.addEventListener('click', function () {
+                var fid = getFideliteState();
+                if (!fid.active) return;
+
+                var input = $('#calcx-received');
+                if (!input) return;
+
+                // Le montant est saisi dans l'unité active : en USD, on
+                // convertit le net à payer au taux DGI du jour.
+                var value = fid.net;
+                if (state.unit === 'usd') {
+                    var payload = state.taux;
+                    if (!payload || !payload.rate) {
+                        getDgiRate(false).then(function (p) {
+                            if (!p || !p.rate) {
+                                window.alert('Taux DGI indisponible : saisissez le montant en Fc.');
+                                return;
+                            }
+                            state.taux = p;
+                            input.value = ceilCenti(fid.net / p.rate);
+                            updateResults();
+                        });
+                        return;
+                    }
+                    value = fid.net / payload.rate;
+                }
+
+                input.value = ceilCenti(value);
+                updateResults();
+                input.focus();
+            });
+        }
+
         var usdBtn = $('#calcx-unit-usd');
         if (usdBtn) usdBtn.addEventListener('click', function () { setUnit('usd'); });
 
@@ -320,7 +447,17 @@
                 // montant donné par le client (en Fc). Le récapitulatif du
                 // modal affichera alors la monnaie à rendre.
                 if (typeof openInvoiceInfoModal === 'function') {
-                    openInvoiceInfoModal();
+                    // ⚠️ Si le modal d'informations facture est DÉJÀ ouvert
+                    //    (cas du bouton de raccourci « Calculatrice » dans
+                    //    ce modal), on ne le rouvre pas : on le refermerait
+                    //    pour le rouvrir, ce qui effacerait la saisie du
+                    //    caissier (client, NIF, type de facture…).
+                    var invoiceModal = document.getElementById('invoice-info-modal');
+                    var dejaOuvert = invoiceModal && invoiceModal.classList.contains('active');
+
+                    if (!dejaOuvert) {
+                        openInvoiceInfoModal();
+                    }
 
                     // openInvoiceInfoModal() est synchrone : la ligne de
                     // paiement existe déjà quand il rend la main. On
@@ -353,7 +490,31 @@
     window.CaisseCalculatrice = {
         open: openCalculatrice,
         close: closeCalculatrice,
-        getRate: function (force) { return getDgiRate(force); }
+        getRate: function (force) { return getDgiRate(force); },
+        /**
+         * Recalcule l'affichage à la demande.
+         *
+         * ⚠️ À appeler quand le panier ou la remise en points change : le
+         * net à payer affiché et le calcul du change en dépendent. Sans
+         * cela, la calculatrice pourrait montrer un net à payer périmé si
+         * le vendeur modifie les points pendant qu'elle est ouverte.
+         */
+        refresh: function () { updateResults(); },
+        /**
+         * Remise à zéro COMPLET de la calculatrice.
+         *
+         * ⚠️ À appeler après la validation d'une facture : le champ
+         *    « Montant donné » et l'unité repartent de zéro, sinon le
+         *    vendeur retrouverait le montant de la vente précédente au
+         *    moment d'encaisser la suivante.
+         */
+        reset: function () {
+            var input = $('#calcx-received');
+            if (input) input.value = '';
+            state.unit = 'usd';
+            setUnit('usd');
+            updateResults();
+        }
     };
     window.openCaisseCalculatrice = openCalculatrice;
     window.closeCaisseCalculatrice = closeCalculatrice;
