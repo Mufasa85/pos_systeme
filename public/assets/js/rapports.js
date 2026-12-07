@@ -10,6 +10,9 @@ const ReportsManager = {
         document.getElementById('btn-dgi-x-report')?.addEventListener('click', () => this.generateDgiX());
         document.getElementById('btn-dgi-z-report')?.addEventListener('click', () => this.generateDgiZ());
         document.getElementById('btn-dgi-z-closure')?.addEventListener('click', () => this.closeDgiZ());
+        document.getElementById('btn-export-dgi-x')?.addEventListener('click', () => this.exportDgiX());
+        document.getElementById('btn-export-dgi-z')?.addEventListener('click', () => this.exportDgiZ());
+        document.getElementById('btn-export-a-report')?.addEventListener('click', () => this.exportA());
         document.getElementById('report-shop-filter')?.addEventListener('change', () => {
             document.getElementById('report-content').innerHTML = `
                 <div class="rpt-empty-state">
@@ -17,6 +20,113 @@ const ReportsManager = {
                 </div>`;
             this.loadHistory();
         });
+    },
+
+    // ── EXPORT EXCEL ──────────────────────────────────────────────
+
+    /**
+     * Export du rapport X DGI pour la periode saisie.
+     */
+    exportDgiX() {
+        const from = document.getElementById('dgi-report-from')?.value;
+        const to = document.getElementById('dgi-report-to')?.value;
+        if (!from || !to) {
+            this.showDgiError('Sélectionnez une période.');
+            return;
+        }
+        if (from > to) {
+            this.showDgiError('La date de début doit précéder la date de fin.');
+            return;
+        }
+        const url = this.withShopParam(
+            `/api/reports/export/x?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+        );
+        this.downloadExcel(url);
+    },
+
+    /**
+     * Export de la periode Z a clôturer.
+     */
+    exportDgiZ() {
+        this.downloadExcel(this.withShopParam('/api/reports/export/z'));
+    },
+
+    /**
+     * Export du dernier A-rapport (sans le régénérer).
+     */
+    exportA() {
+        if (this.isDgiSuperAdmin() && !this.getShopId()) {
+            this.showDgiError('Sélectionnez une boutique pour l\'export de l\'A-rapport.');
+            return;
+        }
+        this.downloadExcel(this.withShopParam('/api/reports/export/a'));
+    },
+
+    /**
+     * Telecharge un fichier .xlsx renvoyé par l'API.
+     *
+     * ⚠️ On utilise fetch + blob (et non `window.location.href`) : une
+     * navigation vers une route d'erreur remplacerait la page par du JSON.
+     */
+    async downloadExcel(url) {
+        const c = document.getElementById('report-content');
+        const contenuPrecedent = c?.innerHTML;
+
+        if (c) {
+            c.innerHTML = '<div class="rpt-loading"><div class="rpt-spinner"></div><p>Export en cours...</p></div>';
+        }
+
+        try {
+            const response = await fetch(url, {
+                credentials: 'same-origin',
+                cache: 'no-store'
+            });
+
+            const type = response.headers.get('Content-Type') || '';
+            const estExcel = type.indexOf('spreadsheetml') !== -1;
+
+            if (!response.ok || !estExcel) {
+                // Erreur applicative : on remonte le message JSON du serveur.
+                let message = `Erreur HTTP ${response.status}.`;
+                try {
+                    const payload = await response.json();
+                    message = payload?.message || payload?.error || message;
+                } catch (e) {
+                    // Reponse non JSON : on garde le message par defaut.
+                }
+                throw new Error(message);
+            }
+
+            const blob = await response.blob();
+            const filename = this.filenameFromDisposition(response);
+
+            const lien = document.createElement('a');
+            lien.href = URL.createObjectURL(blob);
+            lien.download = filename;
+            document.body.appendChild(lien);
+            lien.click();
+            document.body.removeChild(lien);
+            URL.revokeObjectURL(lien.href);
+
+            // On restitue le rapport affiche (l'export ne le remplace pas).
+            if (c && contenuPrecedent !== undefined) {
+                c.innerHTML = contenuPrecedent;
+            }
+        } catch (e) {
+            if (c && contenuPrecedent !== undefined) {
+                c.innerHTML = contenuPrecedent;
+            }
+            this.showDgiError(e.message || 'L\'export Excel a échoué.');
+        }
+    },
+
+    /**
+     * Nom de fichier annoncé par le serveur (Content-Disposition).
+     */
+    filenameFromDisposition(response) {
+        const header = response.headers.get('Content-Disposition') || '';
+        const match = header.match(/filename="?([^";]+)"?/i);
+        return match ? match[1] : 'rapport.xlsx';
     },
 
     // Boutique selectionnee (super_admin) : '' = toutes les boutiques
