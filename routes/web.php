@@ -130,6 +130,14 @@ Router::get('/api/hotel/sejours/[i:id]/recu', [HotelFactureController::class, 'r
 Router::get('/categories', [PageController::class, 'categories'], 'categories');
 Router::get('/taxes', [PageController::class, 'taxes'], 'taxes');
 Router::get('/parametres', [PageController::class, 'parametres'], 'parametres');
+// Suivi du programme de fidélité (comptes, mouvements, passif).
+// Réservé aux administrateurs (le contrôle est dans PageController::fidelite).
+//
+// ⚠️ La clé de page 'fidelite' branche cette route sur la POLITIQUE
+// d'accès du super_admin (« Pages bloquées ») : la page devient alors
+// bloquable par utilisateur, et le lien disparaît de la sidebar quand elle
+// l'est.
+Router::get('/fidelite', [PageController::class, 'fidelite'], 'fidelite');
 Router::get('/analytics', [PageController::class, 'analytics'], 'analytics');
 Router::get('/rapports', [PageController::class, 'rapports'], 'rapports');
 Router::get('/rapport-ticket', [PageController::class, 'rapportTicket'], 'rapports');

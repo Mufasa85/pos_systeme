@@ -10,6 +10,7 @@ use App\Controllers\CompanyInfoController;
 use App\Controllers\DashboardController;
 use App\Controllers\DgiSyncController;
 use App\Controllers\DgiWebhookController;
+use App\Controllers\FideliteController;
 use App\Controllers\MobileAuthController;
 use App\Controllers\NotificationController;
 use App\Controllers\PageController;
@@ -380,6 +381,24 @@ Router::get('/api/client/search', [ClientController::class, 'searchByNumero']);
 Router::post('/api/client', [ClientController::class, 'create']);
 Router::put('/api/client/[i:id]', [ClientController::class, 'update']);
 Router::post('/api/client/update/[i:id]', [ClientController::class, 'update']);
+
+// ── Fidélité ───────────────────────────────────────────────────────────
+// Le solde est GLOBAL : un client accumule des points dans une boutique et
+// les utilise dans une autre. Les paramètres du programme (seuil, valeur du
+// point, plafond) sont donc GLOBAUX (societe) : ils sont écrits avec
+// `shop_id IS NULL` (cf. FideliteController::updateParametres).
+//
+// Le client n'a pas besoin d'un acces specifique : la lecture du solde et de
+// l'historique fait partie de son parcours en caisse.
+Router::get('/api/fidelite/solde', [FideliteController::class, 'solde']);
+Router::get('/api/fidelite/comptes', [FideliteController::class, 'comptes']);
+Router::get('/api/fidelite/client/code', [FideliteController::class, 'clientParCode']);
+Router::get('/api/fidelite/client/[i:id]/mouvements', [FideliteController::class, 'mouvements']);
+// Attribution d'une carte de fidelite (code imprimable / scannable).
+Router::post('/api/fidelite/carte/[i:id]', [FideliteController::class, 'attribuerCarte']);
+// Configuration du programme : reservee aux administrateurs, comme les
+// autres parametres du POS (`/api/settings`).
+Router::post('/api/fidelite/parametres', [FideliteController::class, 'updateParametres'], 'parametres');
 
 Router::get('/api/settings', [SettingsController::class, 'index'], 'parametres');
 Router::post('/api/settings', [SettingsController::class, 'update'], 'parametres');
