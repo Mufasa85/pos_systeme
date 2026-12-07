@@ -521,14 +521,82 @@ class Product
             $whereSql";
     }
 
-    public function findByBarcode($barcode)
+    /**
+     * Les produits qui portent ce code-barres, TOUTES BOUTIQUES confondues.
+     *
+     * ⚠️ Depuis la bascule P1 (migration 2026_12_05), le code-barres est
+     *    unique PAR BOUTIQUE (`uk_produit_shop_code`) : le même code-barres
+     *    peut donc exister dans PLUSIEURS boutiques. C'est le cas normal
+     *    (un EAN est global par nature).
+     *
+     *    Cette méthode sert au super_admin, qui n'a pas de boutique de
+     *    session : il doit pouvoir voir les correspondances pour proposer
+     *    un CHOIX au lieu de vendre le produit d'une boutique au hasard.
+     *
+     * @return array Liste de lignes produits (sans l'enrichissement des lots).
+     */
+    public function findProductsByBarcode($barcode, ?int $shopId = null): array
     {
-        $product = $this->db->fetch('SELECT p.*, t.taux AS tax_rate, t.etiquette AS tax_etiquette
-            FROM produits p
-            LEFT JOIN taxes t ON p.taxe_id = t.id
-            LEFT JOIN shops s ON p.shop_id = s.id
-            WHERE p.code_barres = :code_barres
-              AND (s.id IS NULL OR s.actif = 1)', [':code_barres' => $barcode]);
+        $sql = 'SELECT p.*, t.taux AS tax_rate, t.etiquette AS tax_etiquette,
+                       s.nom AS shop_name, s.actif AS shop_actif
+                FROM produits p
+                LEFT JOIN taxes t ON p.taxe_id = t.id
+                LEFT JOIN shops s ON p.shop_id = s.id
+                WHERE p.code_barres = :code_barres';
+        $params = [':code_barres' => $barcode];
+
+        if ($shopId !== null) {
+            $sql .= ' AND p.shop_id = :shop_id';
+            $params[':shop_id'] = $shopId;
+        }
+
+        // La règle « boutique inactive = produit introuvable » est
+        // appliquée ici : un produit d'une boutique désactivée ne doit
+        // pas être proposé à la vente.
+        $sql .= ' AND (s.id IS NULL OR s.actif = 1)';
+
+        $sql .= ' ORDER BY p.id ASC';
+
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /**
+     * Enrichit une ligne produit avec l'état de ses lots.
+     *
+     * ⚠️ Rendue PUBLIQUE parce que le contrôleur du scanner doit
+     *    pouvoir renvoyer le produit SANS refaire la requête de
+     *    recherche : `findProductsByBarcode()` peut renvoyer plusieurs
+     *    lignes (le code-barres existe dans plusieurs boutiques), et
+     *    seule la ligne retenue doit être enrichie.
+     *
+     * @param array $product Ligne produit
+     * @return array Ligne produit enrichie (stock, lots, péremption)
+     */
+    public function enrichProduct(array $product): array
+    {
+        return $this->enrichWithBatchInfo($product);
+    }
+
+    /**
+     * Recherche un produit par code-barres.
+     *
+     * ⚠️ SCOPÉ À LA BOUTIQUE (correction R9) : le code-barres n'est plus
+     *    unique globalement, et un caissier qui scanne le code d'un produit
+     *    d'une AUTRE boutique obtenait ce produit — avec son prix et ses
+     *    lots — donc une VENTE ERRONÉE SILENCIEUSE.
+     *
+     *    `$shopId` = la boutique de session → une seule correspondance
+     *    possible, le scanner est exact. `$shopId` = null (super_admin) →
+     *    la PREMIÈRE correspondance est renvoyée (ordre par id) ; c'est au
+     *    contrôleur de gérer l'ambiguïté (cf. `findProductsByBarcode()`).
+     *
+     * @param string    $barcode
+     * @param int|null  $shopId  Boutique de session (null = super_admin)
+     */
+    public function findByBarcode($barcode, ?int $shopId = null)
+    {
+        $rows = $this->findProductsByBarcode($barcode, $shopId);
+        $product = $rows[0] ?? null;
         if ($product) {
             $product = $this->enrichWithBatchInfo($product);
         }
@@ -541,21 +609,40 @@ class Product
      * ⚠️ Ne fait PAS appel à `enrichWithBatchInfo()` : ce dernier ajoute
      * 4 requêtes (stock total, stock disponible, péremption, lots) qui sont
      * inutiles quand on ne cherche que l'identifiant — c'est le cas de
-     * l'import produits, qui interproge le catalogue ligne par ligne.
+     * l'import produits, qui interroge le catalogue ligne par ligne.
      *
      * La SÉMANTIQUE est volontairement IDENTIQUE à `findByBarcode()` :
      *   - comparaison du code-barres faite par MySQL (collation
      *     `utf8mb4_0900_ai_ci` → insensible à la casse ET aux accents) ;
      *   - les produits d'une boutique INACTIVE ne sont PAS trouvés
      *     (`s.id IS NULL OR s.actif = 1`).
+     *
+     * ⚠️ SCOPÉ À LA BOUTIQUE (correction R9) : le code-barres est unique
+     *    PAR BOUTIQUE depuis la migration 2026_12_05, donc le même code
+     *    peut exister dans plusieurs boutiques. Sans ce filtre, l'import
+     *    retrouverait le produit d'une AUTRE boutique et lui écraserait son
+     *    prix.
+     *
+     * @param string   $barcode
+     * @param int|null $shopId  Boutique cible (null = pas de filtre)
      */
-    public function findIdByBarcode($barcode)
+    public function findIdByBarcode($barcode, ?int $shopId = null)
     {
-        $row = $this->db->fetch('SELECT p.id
+        $sql = 'SELECT p.id
             FROM produits p
             LEFT JOIN shops s ON p.shop_id = s.id
             WHERE p.code_barres = :code_barres
-              AND (s.id IS NULL OR s.actif = 1)', [':code_barres' => $barcode]);
+              AND (s.id IS NULL OR s.actif = 1)';
+        $params = [':code_barres' => $barcode];
+
+        if ($shopId !== null) {
+            $sql .= ' AND p.shop_id = :shop_id';
+            $params[':shop_id'] = $shopId;
+        }
+
+        $sql .= ' ORDER BY p.id ASC LIMIT 1';
+
+        $row = $this->db->fetch($sql, $params);
         return $row ? (int)$row['id'] : null;
     }
 
@@ -563,22 +650,33 @@ class Product
      * Recherche un produit par code-barres SANS filtrer sur l'activité de
      * sa boutique (donc y compris un produit d'une boutique désactivée).
      *
-     * ⚠️ Usage RESTREINT : le chemin NORMAL de l'import utilise
-     *    `findIdsByBarcodes()`, qui applique la règle « boutique inactive
-     *    = produit introuvable ».
+     * ⚠️ Usage RESTREINT : c'est le filet de sécurité de l'import, qui
+     *    doit pouvoir retrouver un produit dont la boutique est désactivée
+     *    (le lookup normal l'ignore).
      *
-     *    Cette méthode sert de filet de sécurité : quand la base refuse
-     *    l'INSERT (« Duplicate entry … for key 'produits.code_barres' »),
-     *    c'est que le code-barres EXISTE déjà — et l'UNIQUE est GLOBAL, sans
-     *    rapport avec la boutique. Il faut donc pouvoir le retrouver malgré
-     *    une boutique désactivée, sinon l'import échouerait en boucle.
+     * ⚠️ AVANT la bascule P1, l'UNIQUE sur `code_barres` était GLOBAL :
+     *    un code-barres n'existait qu'une fois dans tout le catalogue. Le
+     *    filet était donc sûr. DEPUIS la migration 2026_12_05, l'UNIQUE
+     *    est composite `(shop_id, code_barres)` : ce filet doit donc être
+     *    SCOPÉ à la boutique, sinon il retrouve le produit d'une autre
+     *    boutique et l'import lui vole ses données.
+     *
+     * @param string   $barcode
+     * @param int|null $shopId  Boutique cible (null = pas de filtre)
      */
-    public function findIdByBarcodeAnyShop($barcode)
+    public function findIdByBarcodeAnyShop($barcode, ?int $shopId = null)
     {
-        $row = $this->db->fetch(
-            'SELECT id FROM produits WHERE code_barres = :code_barres LIMIT 1',
-            [':code_barres' => $barcode]
-        );
+        $sql = 'SELECT id FROM produits WHERE code_barres = :code_barres';
+        $params = [':code_barres' => $barcode];
+
+        if ($shopId !== null) {
+            $sql .= ' AND shop_id = :shop_id';
+            $params[':shop_id'] = $shopId;
+        }
+
+        $sql .= ' ORDER BY id ASC LIMIT 1';
+
+        $row = $this->db->fetch($sql, $params);
         return $row ? (int)$row['id'] : null;
     }
 
@@ -595,10 +693,19 @@ class Product
      * (`utf8mb4_0900_ai_ci`), et c'est MySQL qui décide de l'égalité.
      * Un tableau PHP ne reproduirait pas cette sémantique.
      *
-     * @param array $barcodes Liste de code-barres (tels que saisis dans le fichier)
+     * ⚠️ SCOPÉ À LA BOUTIQUE (correction R9) : depuis la migration
+     *    2026_12_05, le code-barres est unique PAR BOUTIQUE. Le même code
+     *    peut donc exister dans plusieurs boutiques, et la jointure renvoie
+     *    alors PLUSIEURS lignes pour un même code-barres. Le filtre
+     *    `$shopId` restreint à la boutique cible ; sans lui, c'est le
+     *    produit de la plus petite id qui est retenu (déterminisme garanti
+     *    par l'ordre explicite, pas par l'ordre de MySQL).
+     *
+     * @param array    $barcodes Liste de code-barres (tels que saisis dans le fichier)
+     * @param int|null $shopId   Boutique cible (null = pas de filtre de boutique)
      * @return array<string,int|null> Map code-barres du fichier → id du produit (null = absent)
      */
-    public function findIdsByBarcodes(array $barcodes): array
+    public function findIdsByBarcodes(array $barcodes, ?int $shopId = null): array
     {
         $result = [];
         if (empty($barcodes)) {
@@ -627,27 +734,36 @@ class Product
                 $selects[] = 'SELECT ? AS cb';
             }
 
-            // ⚠️ La jointure sur `shops` est SANS filtre, et la règle
-            // « boutique inactive = produit introuvable » est appliquée en
-            // PHP (cf. plus bas). Mettre le filtre dans le WHERE ferait
-            // DISPARAÎTRE la ligne du résultat : le map n'aurait pas
-            // d'entrée pour ce code-barres, et l'import tenterait de le
-            // CRÉER (échec sur l'UNIQUE global de `code_barres`).
+            // ⚠️ La jointure sur `shops` est SANS filtre d'activité, et la
+            // règle « boutique inactive = produit introuvable » est
+            // appliquée en PHP (cf. plus bas). Mettre le filtre dans le
+            // WHERE ferait DISPARAÎTRE la ligne du résultat : le map
+            // n'aurait pas d'entrée pour ce code-barres, et l'import
+            // tenterait de le CRÉER.
             $sql = 'SELECT q.cb AS queried, p.id AS id, p.shop_id AS shop_id, s.actif AS shop_actif
                     FROM (' . implode(' UNION ALL ', $selects) . ') q
                     LEFT JOIN produits p ON p.code_barres = q.cb
                     LEFT JOIN shops s ON p.shop_id = s.id';
 
-            $stmt = $this->db->getConnection()->prepare($sql);
-            $stmt->execute(array_values($chunk));
+            $params = array_values($chunk);
 
-            foreach ($stmt->fetchAll() as $row) {
-                $isFound = $row['id'] !== null
-                    && ($row['shop_id'] === null || (int)$row['shop_actif'] === 1);
-                // La clé du map est le code-barres TEL QUE SAISI (colonne
-                // `queried`), pas celui stocké : ils peuvent différer.
-                $result[$row['queried']] = $isFound ? (int)$row['id'] : null;
+            // ⚠️ Le filtre de BOUTIQUE est dans le SQL (et non en PHP) :
+            //    c'est lui qui rend le lookup déterministe quand le même
+            //    code-barres existe dans plusieurs boutiques.
+            //
+            // ⚠️ Le placeholder est POSITIONNEL (`?`) et non nommé :
+            //    la requête contient déjà des `?` (un par code-barres), et
+            //    MySQL refuse de mélanger nommés et positionnels
+            //    (SQLSTATE[HY093]).
+            if ($shopId !== null) {
+                $sql .= ' AND p.shop_id = ?';
+                $params[] = $shopId;
             }
+
+            $stmt = $this->db->getConnection()->prepare($sql);
+            $stmt->execute($params);
+
+            $result = $this->mergeBarcodeRows($result, $stmt->fetchAll());
         }
 
         // Tout code-barres non trouvé dans la base doit avoir une entrée
@@ -662,15 +778,67 @@ class Product
     }
 
     /**
+     * Fusionne les lignes d'un lookup batché dans le map code-barres → id.
+     *
+     * ⚠️ Depuis la migration 2026_12_05, le code-barres est unique PAR
+     *    BOUTIQUE : le même code-barres peut porter PLUSIEURS produits (un
+     *    par boutique). Le map ne peut donc pas garder « la dernière ligne »
+     *    — il faut CHOISIR.
+     *
+     *    Règle de choix (déterministe) :
+     *      1. un produit d'une boutique ACTIVE prime sur un produit d'une
+     *         boutique inactive (le premier est vendable, l'autre pas) ;
+     *      2. à statut égal, la plus petite `id` gagne.
+     *
+     *    Le map est indexé par le code-barres TEL QUE SAISSI (colonne
+     *    `queried`), pas par celui stocké : ils peuvent différer (casse,
+     *    accents — c'est MySQL qui décide de l'égalité).
+     *
+     * @param array $result Map déjà constitué (passé par référence)
+     * @param array $rows   Lignes renvoyées par la requête
+     * @return array Map code-barres → id (null = introuvable)
+     */
+    private function mergeBarcodeRows(array $result, array $rows): array
+    {
+        foreach ($rows as $row) {
+            $queried = $row['queried'];
+
+            $isFound = $row['id'] !== null
+                && ($row['shop_id'] === null || (int)$row['shop_actif'] === 1);
+
+            $candidateId = $isFound ? (int)$row['id'] : null;
+
+            if (!array_key_exists($queried, $result)) {
+                $result[$queried] = $candidateId;
+                continue;
+            }
+
+            $currentId = $result[$queried];
+
+            // Règle 1 : un produit actif prime sur un produit inactif.
+            if ($currentId === null && $candidateId !== null) {
+                $result[$queried] = $candidateId;
+                continue;
+            }
+
+            // Règle 2 : à statut égal, la plus petite id gagne.
+            if ($currentId !== null && $candidateId !== null && $candidateId < $currentId) {
+                $result[$queried] = $candidateId;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
      * Recherche par lot les produits d'UNE BOUTIQUE précise, par code-barres.
      *
      * ⚠️ Pourquoi une variante scopée de `findIdsByBarcodes()` ?
      *
-     *    `code_barres` porte un UNIQUE GLOBAL : un code-barres n'existe
-     *    qu'une fois dans tout le catalogue. Le lookup normal trouve donc
-     *    le produit même s'il appartient à une AUTRE boutique — et un
-     *    import « stock »oriented vers la boutique A ajouterait alors du
-     *    stock au produit de la boutique B.
+     *    Un import « stock » orienté vers la boutique A ne doit JAMAIS
+     *    ajouter du stock au produit de la boutique B qui porte le même
+     *    code-barres (possible depuis la migration 2026_12_05, qui rend le
+     *    code-barres unique PAR BOUTIQUE).
      *
      *    Cette méthode ajoute le filtre `p.shop_id = :shop_id` : un
      *    code-barres appartenant à une autre boutique est renvoyé comme
@@ -726,20 +894,7 @@ class Product
             $stmt = $this->db->getConnection()->prepare($sql);
             $stmt->execute(array_values($chunk));
 
-            foreach ($stmt->fetchAll() as $row) {
-                $isFound = $row['id'] !== null
-                    && ($row['shop_id'] === null || (int)$row['shop_actif'] === 1);
-
-                // ⚠️ Le filtre de boutique s'applique ICI, en PHP : un
-                //    produit d'une autre boutique est traité comme ABSENT.
-                if ($isFound && $shopId !== null && (int)$row['shop_id'] !== $shopId) {
-                    $isFound = false;
-                }
-
-                // La clé du map est le code-barres TEL QUE SAISI (colonne
-                // `queried`), pas celui stocké : ils peuvent différer.
-                $result[$row['queried']] = $isFound ? (int)$row['id'] : null;
-            }
+            $result = $this->mergeBarcodeRows($result, $this->filterRowsForShop($stmt->fetchAll(), $shopId));
         }
 
         // Tout code-barres non trouvé dans la base doit avoir une entrée
@@ -751,6 +906,41 @@ class Product
         }
 
         return $result;
+    }
+
+    /**
+     * Ne garde que les lignes du lookup qui appartiennent à la boutique
+     * cible.
+     *
+     * ⚠️ Le filtre est appliqué en PHP (et non dans le WHERE) : le mettre
+     *    dans le WHERE ferait DISPARAÎTRE la ligne du résultat, et le map
+     *    n'aurait pas d'entrée pour ce code-barres — l'appelant ne
+     *    pourrait pas distinguer « absent de la boutique » de « inconnu ».
+     *
+     * @param array    $rows   Lignes du lookup
+     * @param int|null $shopId Boutique cible (null = pas de filtre)
+     * @return array Lignes filtrées
+     */
+    private function filterRowsForShop(array $rows, ?int $shopId): array
+    {
+        if ($shopId === null) {
+            return $rows;
+        }
+
+        $kept = [];
+        foreach ($rows as $row) {
+            if ($row['id'] === null) {
+                // La ligne « absent » (LEFT JOIN sans correspondance) doit
+                // être conservée : elle porte le `cb` queried.
+                $kept[] = $row;
+                continue;
+            }
+            if ((int)$row['shop_id'] === $shopId) {
+                $kept[] = $row;
+            }
+        }
+
+        return $kept;
     }
 
     /**

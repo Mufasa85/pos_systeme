@@ -15,8 +15,8 @@ class Sale
 
     public function create($data)
         {
-            $sql = 'INSERT INTO ventes (numero_facture, invoice_type, est_hotel, client_id, sejour_id, sous_total_ht, tva, total, payments, vendeur_id, shop_id, store_isf, date, dateDGI, qrCode, codeDEFDGI, counters, nim, comment, service, dgi_invoice_number, dgi_status, brouillon_id) 
-                    VALUES (:numero_facture, :invoice_type, :est_hotel, :client_id, :sejour_id, :sous_total_ht, :tva, :total, :payments, :vendeur_id, :shop_id, :store_isf, :date, :dateDGI, :qrCode, :codeDEFDGI, :counters, :nim, :comment, :service, :dgi_invoice_number, :dgi_status, :brouillon_id)';
+            $sql = 'INSERT INTO ventes (numero_facture, invoice_type, est_hotel, client_id, sejour_id, sous_total_ht, tva, total, payments, vendeur_id, shop_id, store_isf, date, dateDGI, qrCode, codeDEFDGI, counters, nim, comment, service, dgi_invoice_number, dgi_status, brouillon_id, points_utilises, valeur_points_fc)
+                    VALUES (:numero_facture, :invoice_type, :est_hotel, :client_id, :sejour_id, :sous_total_ht, :tva, :total, :payments, :vendeur_id, :shop_id, :store_isf, :date, :dateDGI, :qrCode, :codeDEFDGI, :counters, :nim, :comment, :service, :dgi_invoice_number, :dgi_status, :brouillon_id, :points_utilises, :valeur_points_fc)';
             $this->db->query($sql, [
                 ':numero_facture' => $data['numero_facture'],
                 ':invoice_type'   => $data['invoice_type'] ?? 'FV',
@@ -49,6 +49,13 @@ class Sale
                 // Traçabilité « ce panier venait d'un brouillon » (cf. table
                 // caisse_brouillons). NULL pour une vente saisie normalement.
                 ':brouillon_id'   => $data['brouillon_id'] ?? null,
+                // Fidélité : points consommés sur cette vente. Ces colonnes
+                // sont DENORMALISEES à dessein : la facture imprimée côté
+                // serveur (app/views/facture.php) doit afficher la ligne
+                // « Points fidélité » sans dépendre du JavaScript. Elles sont
+                // recopiées dans `ventes_archive` par l'archivage.
+                ':points_utilises' => (int) ($data['points_utilises'] ?? 0),
+                ':valeur_points_fc' => (float) ($data['valeur_points_fc'] ?? 0),
             ]);
             return $this->db->getConnection()->lastInsertId();
         }
@@ -73,28 +80,19 @@ class Sale
         return $this->db->fetchAll($sql, $params);
     }
 
-    public function generateInvoiceNumber()
+    /**
+     * Prochain numéro de facture — voir `SaleController::genererNumeroFacture()`.
+     *
+     * ⚠️ Cette méthode ne garde QUE l'implémentation : la logique (largeur
+     * de séquence, année, lecture de l'archive) vit dans le contrôleur,
+     * qui est la source de vérité. On délègue ici pour que les appelants
+     * historiques (facture hôtel, doc OAUTH) restent valides.
+     *
+     * @param string|null $annee Année du compteur (null = année courante).
+     */
+    public function generateInvoiceNumber(?string $annee = null)
     {
-        // Format: AAAA/xxxxxx (ex: 2026/000001) - Compteur global annuel
-        $year = date('Y');
-
-        // On prend le MAXIMUM des numéros de l'année (et non le dernier
-        // par `id DESC`) : une vente dont le numéro n'a pas le format
-        // attendu (donnée de test, facture archivée, numéro saisi
-        // manuellement...) faisait échouer le regex, et le compteur
-        // repartait alors à 1 → collision sur `ventes.numero_facture`
-        // (UNIQUE) → « Duplicate entry '2026/000001' ».
-        //
-        // On ne considère que les numéros au format AAAA/xxxxxx, et on
-        // démarre à 0 s'il n'y en a aucun.
-        $sql = 'SELECT COALESCE(MAX(CAST(SUBSTRING(numero_facture, 6) AS UNSIGNED)), 0) AS max_seq
-                FROM ventes
-                WHERE numero_facture REGEXP ?
-                  AND YEAR(date) = YEAR(CURDATE())';
-        $row = $this->db->fetch($sql, ['^[0-9]{4}/[0-9]+$']);
-        $seq = (int)($row['max_seq'] ?? 0) + 1;
-
-        return $year . '/' . str_pad((string)$seq, 6, '0', STR_PAD_LEFT);
+        return (new \App\Controllers\SaleController())->genererNumeroFacture($annee);
     }
 
     public function exist($id)
