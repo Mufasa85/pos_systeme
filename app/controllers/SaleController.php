@@ -3,13 +3,182 @@
 namespace App\Controllers;
 
 use App\Models\Client;
+use App\Models\Fidelite;
 use App\Models\Product;
 use App\Models\ProductBatch;
 use App\Models\Sale;
 use App\Models\SaleDetail;
+use App\Services\FideliteService;
 
 class SaleController extends Controller
 {
+    /**
+     * Taxe Spécifique totale d'un panier (payload `articles`).
+     *
+     * La TS est UNITAIRE dans `details_vente` et appliquée à chaque unité
+     * vendue. La formule est identique à celle de `Report::tsTotaleSql()`.
+     *
+     * @param array $articles Lignes de panier (payload de POST /api/vente)
+     *
+     * @return float TS totale en Fc
+     */
+    private function tsTotaleArticles(array $articles): float
+    {
+        $total = 0.0;
+
+        foreach ($articles as $item) {
+            $quantite = (float) ($item['quantite'] ?? 0);
+            $prix     = (float) ($item['prix'] ?? 0);
+            $valeur   = (float) ($item['taxe_specifique_value'] ?? 0);
+
+            if ($valeur <= 0) {
+                continue;
+            }
+
+            // Le type 'CDF' est déjà un MONTANT : on ne le multiplie pas par
+            // le prix. Le type '%' s'applique au prix unitaire.
+            $tsUnitaire = ($item['taxe_specifique_type'] ?? '%') === 'CDF'
+                ? $valeur
+                : $prix * $valeur / 100;
+
+            $total += $tsUnitaire * abs($quantite);
+        }
+
+        return round($total, 2);
+    }
+
+    // ── Numérotation des factures ────────────────────────────────────
+    //
+    // Format : `AAAA/xxxxxxxx` (ex. `2026/00000195`) — 8 chiffres TOUJOURS.
+    //
+    // - L'ANNÉE vient de l'heure courante : le compteur repart donc TOUT
+    //   SEUL à 1 au 1er janvier (2026 → 2027 → …). Aucun code à modifier
+    //   au changement d'année. La première facture de 2027 est donc
+    //   `2027/00000001`.
+    // - La SÉQUENCE est TOUJOURS sur 8 chiffres, sans exception : elle est
+    //   complétée à gauche de zéros (`2026/00000042`). Au-delà de
+    //   99 999 999 factures dans la même année, on REFUSE d'émettre
+    //   plutôt que de tronquer un numéro (8 chiffres = plafond).
+    // - Le compteur est GLOBAL (toutes boutiques) et porte sur l'ANNÉE DU
+    //   NUMÉRO, pas sur la date de la vente : une facture antidatée ne
+    //   peut pas faire basculer le compteur d'une année sur l'autre.
+    //
+    // ⚠️ Les factures DÉJÀ émises gardent leur numéro (il est déclaré à
+    // la DGI : il est immuable). Le passage de 6 à 8 chiffres se fait donc
+    // au fil de l'eau : les nouvelles factures sont sur 8 chiffres, les
+    // anciennes restent sur 6. Le compteur reste NUMÉRIQUE (et non
+    // alphanumérique) : `2026/000049` et `2026/00000050` se suivent
+    // correctement, sans trou ni collision sur l'UNIQUE.
+    //
+    // ⚠️ `ventes_archive` est également lue : après archivage (3 mois), les
+    // factures de l'année précédente quittent `ventes`. Sans elle, le
+    // compteur repartirait de 1 et réattribuerait un numéro DÉJÀ émis à la
+    // DGI — ce qui est fiscalement interdit.
+
+    /** Largeur de la séquence : 8 chiffres, toujours. */
+    public const FACTURE_SEQ_WIDTH_MIN = 8;
+
+    /** Plafond de la séquence (8 chiffres) : au-delà, on refuse d'émettre. */
+    public const FACTURE_SEQ_WIDTH_MAX = 8;
+
+    /**
+     * Prochain numéro de facture à attribuer.
+     *
+     * ⚠️ Ce numéro n'est PAS réservé : deux caisses qui demandent un
+     * numéro au même instant peuvent obtenir la même valeur (le front
+     * appelle `GET /api/vente/next-invoice`, puis la vente est enregistrée
+     * plus tard). D'où le contrôle d'existence ci-dessous, qui écarte un
+     * numéro déjà pris — mais la course reste possible entre deux requêtes
+     * simultanées (cf. rapport de fin de lot).
+     *
+     * @param string|null $annee Année du compteur (null = année courante).
+     *                          Paramétrable pour les tests et pour un
+     *                          rattrapage d'une année antérieure.
+     */
+    public function genererNumeroFacture(?string $annee = null): string
+    {
+        $annee = trim((string)($annee ?? date('Y')));
+        if (!preg_match('/^[0-9]{4}$/', $annee)) {
+            throw new \InvalidArgumentException('Année de facturation invalide : ' . $annee);
+        }
+
+        $seq = $this->maxSequenceFacture($annee) + 1;
+
+        // Nombre de tentatives : on écarte un numéro déjà pris (course
+        // entre deux caisses, ou numéro dont le maximum a été mal calculé).
+        for ($tentative = 0; $tentative < 10; $tentative++, $seq++) {
+            $largeur = max(self::FACTURE_SEQ_WIDTH_MIN, strlen((string)$seq));
+            if ($largeur > self::FACTURE_SEQ_WIDTH_MAX) {
+                throw new \RuntimeException(
+                    'Sequence de facturation epuisee pour ' . $annee . ' (maximum '
+                        . self::FACTURE_SEQ_WIDTH_MAX . ' chiffres atteint).'
+                );
+            }
+
+            $numero = $annee . '/' . str_pad((string)$seq, $largeur, '0', STR_PAD_LEFT);
+            if (!$this->numeroFactureExiste($numero)) {
+                return $numero;
+            }
+        }
+
+        throw new \RuntimeException('Impossible d\'attribuer un numero de facture pour ' . $annee . '.');
+    }
+
+    /**
+     * Séquence maximale DÉJÀ utilisée pour une année donnée.
+     *
+     * La séquence est lue à partir du NUMÉRO (`SUBSTRING(..., 6)` : le
+     * suffixe après `AAAA/`), quelle que soit sa largeur — les factures
+     * déjà émises en 6 chiffres et les nouvelles en 7 ou 8 chiffres sont
+     * donc comptées ensemble.
+     */
+    private function maxSequenceFacture(string $annee): int
+    {
+        $db = \App\Core\Database::getInstance();
+
+        $prefixe = $annee . '/%';
+        $motif = '^' . $annee . '/[0-9]+$';
+
+        $max = 0;
+
+        // Tables lues : `ventes` (factures courantes) puis `ventes_archive`
+        // (factures archivées). Liste en dur : aucun nom de table ne
+        // provient d'une entrée utilisateur.
+        foreach (['ventes', 'ventes_archive'] as $table) {
+            try {
+                $row = $db->fetch(
+                    'SELECT COALESCE(MAX(CAST(SUBSTRING(numero_facture, 6) AS UNSIGNED)), 0) AS max_seq
+                       FROM ' . $table . '
+                      WHERE numero_facture LIKE ? AND numero_facture REGEXP ?',
+                    [$prefixe, $motif]
+                );
+            } catch (\Throwable $e) {
+                // `ventes_archive` peut ne pas exister sur une base qui
+                // n'a jamais archivé : on continue avec les tables
+                // restantes plutôt que de faire échouer la vente.
+                error_log('[facturation] lecture ' . $table . ' impossible : ' . $e->getMessage());
+                continue;
+            }
+
+            $max = max($max, (int)($row['max_seq'] ?? 0));
+        }
+
+        return $max;
+    }
+
+    /**
+     * Un numéro de facture est-il déjà attribué ? (collision)
+     */
+    private function numeroFactureExiste(string $numero): bool
+    {
+        $row = \App\Core\Database::getInstance()->fetch(
+            'SELECT id FROM ventes WHERE numero_facture = ? LIMIT 1',
+            [$numero]
+        );
+
+        return !empty($row);
+    }
+
     public function create()
     {
         if (!$this->requireAuth()) {
@@ -151,7 +320,7 @@ class SaleController extends Controller
                 $this->status(422)->json([
                     'error'   => 'sejour_deja_facture',
                     'message' => 'Ce séjour est déjà facturé (' . $factureSejour['numero_facture']
-                                 . ') — impossible d\'ajouter un extra.',
+                        . ') — impossible d\'ajouter un extra.',
                 ]);
                 return;
             }
@@ -174,7 +343,7 @@ class SaleController extends Controller
             $db = \App\Core\Database::getInstance()->getConnection();
             $db->beginTransaction();
 
-            $invoiceNum = $saleModel->generateInvoiceNumber();
+            $invoiceNum = $this->genererNumeroFacture();
 
             // Récupérer les données DGI (si présentes)
             $dgiData = $data['dgi_data'] ?? [];
@@ -288,30 +457,117 @@ class SaleController extends Controller
             $saleTva         = $amounts['tva'];
             $saleTotal       = $amounts['total'];
 
+            // ── Fidélité : points utilisés ────────────────────────────────
+            // Le client peut régler une partie de sa facture avec ses points.
+            //
+            // ⚠️ Les points n'entrent PAS dans les montants de la vente :
+            //    `sous_total_ht`, `tva` et `total` restent ceux de la DGI. La
+            //    remise en points est un MODE DE RÈGLEMENT (comme Mobile
+            //    Money), pas une remise commerciale : le total facturé ne
+            //    change pas.
+            //
+            //    On lit les points dans `payments` (le champ que la caisse
+            //    envoie déjà) : c'est la source unique, et `Σ payments ==
+            //    total` reste vrai.
+            //
+            // ⚠️ Le mode `FIDELITE` n'est PAS envoyé à la DGI : les modes de
+            //    paiement DGI sont un enum fermé et le rapport Z vérifie
+            //    `Σ paiements == TTC`. La remise en points est tracée
+            //    uniquement côté POS.
+            $fidelite = new Fidelite();
+            $fideliteService = new FideliteService();
+            $fideliteParams = $fidelite->getParametres();
+
+            $pointsDemandes = 0;
+            $valeurPointsFc = 0.0;
+            $recharges = $isRecharge ? 1 : 0;
+
+            if (!empty($data['payments']) && is_array($data['payments'])) {
+                foreach ($data['payments'] as $payment) {
+                    if (strtoupper((string)($payment['type'] ?? '')) === 'FIDELITE') {
+                        $pointsDemandes = (int) ($payment['points'] ?? 0);
+                        $valeurPointsFc = (float) ($payment['amount'] ?? 0);
+                        break;
+                    }
+                }
+            }
+
+            // Le serveur ne fait PAS confiance au front : il recalcule tout
+            // (solde réel, plafond, taux) et refuse si la demande est
+            // incohérente avec ce qu'il autorise.
+            $fideliteExigible = $fideliteParams['actif']
+                && $clientId
+                && $pointsDemandes > 0
+                && !$recharges
+                && $sejourId === null
+                && $typeFacture !== 'EX';
+
+            $pointsUtilises = 0;
+            $compteFidelite = null;
+            // HT de COMMERCE : le HT de la facture moins la Taxe Spécifique
+            // (qui est une taxe collectée pour l'État, pas du commerce). La TS
+            // est unitaire par ligne, cf. la formule existante dans
+            // Report::tsTotaleSql(). On la calcule sur le PAYLOAD (la source
+            // des lignes de détail : le backend snapshotte ces valeurs).
+            $htCommerce = (float) $saleSousTotalHt - $this->tsTotaleArticles($data['articles']);
+
+            if ($fideliteExigible) {
+                $compteFidelite = $fidelite->getOrCreateCompte((int) $clientId);
+                $solde = (int) $compteFidelite['solde_points'];
+
+                $calcul = $fideliteService->calculerUtilisation([
+                    'solde'           => $solde,
+                    'ht'              => $htCommerce,
+                    'points_demandes' => $pointsDemandes,
+                    'seuil'           => $fideliteParams['seuil'],
+                    'valeur_point'    => $fideliteParams['valeur_point'],
+                    'plafond_pct'     => $fideliteParams['plafond_pct'],
+                ]);
+
+                // Si le front demande plus que le serveur n'accorde, on
+                // refuse la vente : encaisser moins que le TTC facturé
+                // laisserait un ticket faux.
+                if ($calcul['points_utilises'] !== $pointsDemandes) {
+                    $db->rollBack();
+                    $this->status(422)->json([
+                        'error'   => 'fidelite_incoherente',
+                        'message' => 'Utilisation de points refusee : maximum autorise '
+                            . $calcul['points_max'] . ' points (solde : ' . $solde . ').',
+                        'points_max' => $calcul['points_max'],
+                    ]);
+                    return;
+                }
+
+                $pointsUtilises = (int) $calcul['points_utilises'];
+                $valeurPointsFc = (float) $calcul['valeur_fc'];
+            }
+
             $saleId = $saleModel->create([
-                            'numero_facture' => $invoiceNum,
-                            'invoice_type'   => $typeFacture,
-                            'client_id'      => $clientId,
-                            'sejour_id'      => $sejourId,
-                            'sous_total_ht'  => $saleSousTotalHt,
-                            'tva'            => $saleTva,
-                            'total'          => $saleTotal,
-                            'payments'       => $data['payments'] ?? null,
-                            'vendeur_id'     => $_SESSION['user_id'],
-                            'shop_id'        => $shopId,
-                            'store_isf'      => $storeIsf !== '' ? $storeIsf : null,
-                            'date'           => date('Y-m-d H:i:s'),
-                            'dateDGI'        => $dgiData['dateDGI'] ?? null,
-                            'qrCode'         => $dgiData['qrCode'] ?? null,
-                            'codeDEFDGI'     => $dgiData['codeDEFDGI'] ?? null,
-                            'counters'       => $dgiData['counters'] ?? null,
-                            'nim'            => $dgiData['nim'] ?? null,
-                            'comment'        => $dgiData['comment'] ?? null,
-                            'service'        => $data['providerService'] ?? null,
-                            'dgi_invoice_number' => $dgiInvoiceNumber,
-                            'dgi_status'     => $dgiStatus,
-                            'brouillon_id'   => $brouillonId > 0 ? $brouillonId : null,
-                        ]);
+                'numero_facture' => $invoiceNum,
+                'invoice_type'   => $typeFacture,
+                'client_id'      => $clientId,
+                'sejour_id'      => $sejourId,
+                'sous_total_ht'  => $saleSousTotalHt,
+                'tva'            => $saleTva,
+                'total'          => $saleTotal,
+                'points_utilises' => $pointsUtilises,
+                'valeur_points_fc' => $valeurPointsFc,
+                'payments'       => $data['payments'] ?? null,
+                'vendeur_id'     => $_SESSION['user_id'],
+                'shop_id'        => $shopId,
+                'store_isf'      => $storeIsf !== '' ? $storeIsf : null,
+                'date'           => date('Y-m-d H:i:s'),
+                'dateDGI'        => $dgiData['dateDGI'] ?? null,
+                'qrCode'         => $dgiData['qrCode'] ?? null,
+                'codeDEFDGI'     => $dgiData['codeDEFDGI'] ?? null,
+                'counters'       => $dgiData['counters'] ?? null,
+                'nim'            => $dgiData['nim'] ?? null,
+                'comment'        => $dgiData['comment'] ?? null,
+                'service'        => $data['providerService'] ?? null,
+                'dgi_invoice_number' => $dgiInvoiceNumber,
+                'dgi_status'     => $dgiStatus,
+                'brouillon_id'   => $brouillonId > 0 ? $brouillonId : null,
+            ]);
 
             // Si providerService existe (recharges), ne pas enregistrer dans details_vente
             // ⚠️ `$isRecharge` est déjà calculé plus haut (garde d'accès POS) :
@@ -347,6 +603,35 @@ class SaleController extends Controller
                         $db->rollBack();
                         $this->status(400)->json(['error' => 'Produit introuvable: ' . $item['produit_id']]);
                         return;
+                    }
+
+                    /*
+                     * ⚠️ GARDE DE BOUTIQUE (correction R9, migration
+                     *    2026_12_05).
+                     *
+                     *    Le code-barres n'est plus unique globalement : le
+                     *    scanner est scopé, mais le PANIER et l'API de vente
+                     *    acceptent un `produit_id` arbitraire. Sans cette
+                     *    garde, un caissier de la boutique A peut faire
+                     *    vendre le produit de la boutique B — la vente est
+                     *    enregistrée chez A, mais le STOCK décrémenté est
+                     *    celui de B. Erreur de vente silencieuse.
+                     *
+                     *    Le super_admin (aucune boutique de session) n'est
+                     *    pas contraint : il agit pour le compte d'une
+                     *    boutique qu'il choisit au moment de la vente.
+                     */
+                    $sessionShopId = $this->getShopId();
+                    if ($sessionShopId) {
+                        $productShopId = (int)($product['shop_id'] ?? 0);
+                        if ($productShopId !== (int)$sessionShopId) {
+                            $db->rollBack();
+                            $this->status(400)->json([
+                                'error' => 'Produit d\'une autre boutique : vente refusée (' .
+                                    ($product['nom'] ?? $item['produit_id']) . ')',
+                            ]);
+                            return;
+                        }
                     }
 
                     // On retient les ids vendus : leur stock sera relu en
@@ -465,6 +750,119 @@ class SaleController extends Controller
                 ]);
             }
 
+            // ── Fidélité : écritures des mouvements de points ───────────────
+            // Tout se passe DANS la transaction de la vente : si l'écriture
+            // des points échoue, la vente est annulée avec (et inversement).
+            //
+            // Deux mouvements possibles sur une même vente :
+            //   1. l'UTILISATION (points consommés par le client) ;
+            //   2. le GAIN (points gagnés sur cet achat).
+            //
+            // ⚠️ L'ordre compte : on UTILISE d'abord, on GAGNE ensuite. Le
+            //    solde final est donc `solde - utilisés + gagnés`, ce qui
+            //    correspond au cas d'usage (le client paie avec ses points,
+            //    et le même achat lui en rapporte de nouveaux).
+            //
+            // ⚠️ EXCLUSIONS VOLONTAIRES (cf. docs/FIDELITE_CALCULS.md §7) :
+            //   - HOTEL : la facture hôtel est écrite par
+            //     `HotelFactureController` via `Sale::create()` DIRECTEMENT
+            //     (jamais par ce contrôleur) → elle ne passe pas ici et ne
+            //     gagne donc aucun point. C'est voulu : une nuit vaut
+            //     50 000 Fc et le régime TVA B fausse la base de calcul.
+            //   - RECHARGES : ce ne sont pas des achats de goods (anti
+            //     gift-card farming). `$isRecharge` filtre déjà l'accès à
+            //     la page ; ici on filtre l'octroi de points.
+            //   - EXTRA HOTEL (invoice_type='EX') : même raison que l'hôtel.
+            if ($clientId && $fideliteParams['actif'] && !$recharges && $sejourId === null) {
+                $compteFidelite = $fidelite->getOrCreateCompte((int) $clientId);
+                $compteId = (int) $compteFidelite['id'];
+
+                if ($compteId > 0) {
+                    $soldeCourant = (int) $compteFidelite['solde_points'];
+
+                    // ── 1. UTILISATION ───────────────────────────────────────
+                    // Check-and-set atomique : `WHERE solde_points >= :plancher`
+                    // est évalué par MySQL au moment de l'UPDATE. Deux
+                    // caisses qui dépensent le même solde en même temps ne
+                    // peuvent pas passer toutes les deux.
+                    if ($pointsUtilises > 0) {
+                        $applique = $fidelite->updateSolde(
+                            $compteId,
+                            -$pointsUtilises,
+                            'utilise',
+                            false,
+                            $pointsUtilises
+                        );
+
+                        if (!$applique) {
+                            $db->rollBack();
+                            $this->status(422)->json([
+                                'error'   => 'solde_points_insuffisant',
+                                'message' => 'Solde de points insuffisant : la vente est refusee.',
+                            ]);
+                            return;
+                        }
+
+                        $soldeCourant -= $pointsUtilises;
+
+                        $fidelite->ajouterMouvement([
+                            'compte_id'          => $compteId,
+                            'client_id'          => (int) $clientId,
+                            'vente_id'           => (int) $saleId,
+                            'type'               => 'utilisation',
+                            'points'             => -$pointsUtilises,
+                            'solde_apres'        => $soldeCourant,
+                            'valeur_unitaire_fc' => $fideliteParams['valeur_point'],
+                            'valeur_fc'          => $valeurPointsFc,
+                            'motif'              => 'Utilisation en caisse',
+                            'user_id'            => (int) $_SESSION['user_id'],
+                            'shop_id'            => $shopId,
+                        ]);
+                    }
+
+                    // ── 2. GAIN sur cet achat ────────────────────────────────
+                    // Le gain est calculé sur le HT de COMMERCE (HT de la
+                    // facture − Taxe Spécifique) et arrondi VERS LE BAS.
+                    // Sur un avoir (FA/EA), il est NEGATIF.
+                    $estAvoir = $fideliteService->estAvoir($typeFacture);
+                    $gain = $fideliteService->pointsGagnes(
+                        $htCommerce,
+                        $fideliteParams['seuil'],
+                        $estAvoir
+                    );
+
+                    if ($gain !== 0) {
+                        $fidelite->updateSolde($compteId, $gain, 'gagne', $gain < 0);
+                        $soldeCourant += $gain;
+
+                        $fidelite->ajouterMouvement([
+                            'compte_id'          => $compteId,
+                            'client_id'          => (int) $clientId,
+                            'vente_id'           => (int) $saleId,
+                            'type'               => 'gain',
+                            'points'             => $gain,
+                            'solde_apres'        => $soldeCourant,
+                            'valeur_unitaire_fc' => $fideliteParams['valeur_point'],
+                            'valeur_fc'          => round(abs($gain) * $fideliteParams['valeur_point'], 2),
+                            'motif'              => $estAvoir ? 'Avoir (retrait des points)' : 'Achat',
+                            'user_id'            => (int) $_SESSION['user_id'],
+                            'shop_id'            => $shopId,
+                        ]);
+                    }
+
+                    // ── 3. Validité du solde ─────────────────────────────────
+                    // Un achat REPOUSSE la date d'expiration du client :
+                    // ses points « en cours d'utilisation » n'expirent pas
+                    // pendant qu'il achète. C'est ce qui rend la règle
+                    // d'expiration acceptable par le client.
+                    //
+                    // ⚠️ L'appel se fait APRÈS les mouvements : la date de
+                    //    référence est le dernier mouvement (celui qu'on vient
+                    //    d'écrire).
+                    $fidelite->prolongerExpiration($compteId);
+                }
+            }
+
             $db->commit();
 
             // ── Brouillon → converti en facture ───────────────
@@ -581,6 +979,76 @@ class SaleController extends Controller
                 $batchModel->restoreStock($detail['produit_id'], $detail['quantite']);
             }
 
+            // ── Fidélité : annulation des mouvements de points ──────────────
+            // Si on supprime la vente sans annuler les points, le client
+            // pourrait récupérer son stock ET garder ses points.
+            //
+            // Deux mouvements compensatoires (append-only, on n'efface
+            // jamais l'historique) :
+            //   - annulation_utilisation : +points consommés (restitués) ;
+            //   - annulation_gain        : −points gagnés (retirés).
+            $fidelite = new Fidelite();
+            $mouvements = $fidelite->getMouvementsParVente((int) $id);
+
+            if ($mouvements) {
+                $compteId = (int) ($mouvements[0]['compte_id'] ?? 0);
+
+                if ($compteId > 0) {
+                    $compte = $fidelite->getCompte(
+                        (int) ($mouvements[0]['client_id'] ?? 0)
+                    );
+                    $soldeCourant = (int) ($compte['solde_points'] ?? 0);
+                    $valeurPoint = (float) ($mouvements[0]['valeur_unitaire_fc'] ?? 0);
+
+                    foreach ($mouvements as $mouvement) {
+                        $points = (int) $mouvement['points'];
+                        if ($points === 0) {
+                            continue;
+                        }
+
+                        // On inverse le signe du mouvement d'origine.
+                        $inverse = -$points;
+
+                        if ($points < 0) {
+                            // C'était une UTILISATION : on restitue les points.
+                            // Le solde augmente : pas de plancher necessaire.
+                            // ⚠️ On NE touche pas a `total_utilise` : le compteur
+                            //    des points consommes reflects la consommation
+                            //    reelle, pas son annulation.
+                            $type = 'annulation_utilisation';
+                            $fidelite->updateSolde($compteId, $inverse);
+                        } else {
+                            // C'était un GAIN : on retire les points gagnes.
+                            // ⚠️ Le solde peut etre plus bas que les points a
+                            //    retirer (le client a pu les consommer entre-temps) :
+                            //    on ne descend JAMAIS sous 0. La condition
+                            //    `solde_points + :delta >= 0` du modele le garantit.
+                            $type = 'annulation_gain';
+                            $fidelite->updateSolde($compteId, $inverse, null, true);
+                        }
+
+                        $soldeCourant += $inverse;
+                        if ($soldeCourant < 0) {
+                            $soldeCourant = 0;
+                        }
+
+                        $fidelite->ajouterMouvement([
+                            'compte_id'          => $compteId,
+                            'client_id'          => (int) $mouvement['client_id'],
+                            'vente_id'           => (int) $id,
+                            'type'               => $type,
+                            'points'             => $inverse,
+                            'solde_apres'        => $soldeCourant,
+                            'valeur_unitaire_fc' => $valeurPoint,
+                            'valeur_fc'          => round(abs($inverse) * $valeurPoint, 2),
+                            'motif'              => 'Annulation de la vente #' . ($sale['numero_facture'] ?? ''),
+                            'user_id'            => (int) ($_SESSION['user_id'] ?? 0),
+                            'shop_id'            => $sale['shop_id'] ?? null,
+                        ]);
+                    }
+                }
+            }
+
             // Supprimer la vente (les détails sont supprimés en cascade)
             $db->prepare('DELETE FROM ventes WHERE id = ?')->execute([$id]);
 
@@ -642,8 +1110,7 @@ class SaleController extends Controller
             return;
         }
 
-        $saleModel = new Sale();
-        $invoiceNum = $saleModel->generateInvoiceNumber();
+        $invoiceNum = $this->genererNumeroFacture();
         $this->json(['invoice_number' => $invoiceNum]);
     }
 
@@ -705,6 +1172,11 @@ class SaleController extends Controller
 
         // payments est stocké en JSON (tableau de {type, amount}) : on agrège par type
         $byPayment = [];
+        // ⚠️ La remise en points (mode FIDELITE) n'est PAS un encaissement :
+        // c'est une monnaie de règlement interne. La compter dans les
+        // encaissements ferait croire au manager que la caisse contient
+        // 7 600 Fc qu'elle n'a pas (cf. docs/FIDELITE_CALCULS.md).
+        $pointsUtilisesTotal = 0.0;
         foreach ($byPaymentRaw as $row) {
             $decoded = json_decode($row['payments'] ?? '[]', true);
             if (is_array($decoded) && count($decoded)) {
@@ -712,6 +1184,10 @@ class SaleController extends Controller
                     $type = strtoupper($payment['type'] ?? $payment['mode'] ?? '');
                     $amount = (float) ($payment['amount'] ?? 0);
                     if (!$type) {
+                        continue;
+                    }
+                    if ($type === 'FIDELITE') {
+                        $pointsUtilisesTotal += $amount;
                         continue;
                     }
                     if (!isset($byPayment[$type])) {
@@ -722,6 +1198,10 @@ class SaleController extends Controller
                 }
             } else {
                 $type = strtoupper($row['payments'] ?: 'CASH');
+                if ($type === 'FIDELITE') {
+                    $pointsUtilisesTotal += (float) $row['total'];
+                    continue;
+                }
                 if (!isset($byPayment[$type])) {
                     $byPayment[$type] = ['type' => $type, 'nb' => 0, 'total' => 0];
                 }
@@ -729,7 +1209,7 @@ class SaleController extends Controller
                 $byPayment[$type]['total'] += (float)$row['total'];
             }
         }
-        usort($byPayment, fn ($a, $b) => $b['total'] <=> $a['total']);
+        usort($byPayment, fn($a, $b) => $b['total'] <=> $a['total']);
 
         // Top 5 produits vendus
         $sql = "SELECT p.nom, SUM(dv.quantite) as qty, SUM(dv.prix * dv.quantite) as revenue
@@ -745,6 +1225,10 @@ class SaleController extends Controller
             'totals' => $totals,
             'by_vendeur' => $byVendeur,
             'by_payment' => $byPayment,
+            // Fidélité : montant réglé en points. Ce n'est PAS de la
+            // trésorerie — c'est affiché à part pour que le manager ne
+            // croie pas que la caisse ne cuadre pas.
+            'points_utilises_total' => $pointsUtilisesTotal,
             'top_products' => $topProducts,
         ]);
     }
@@ -809,7 +1293,12 @@ class SaleController extends Controller
                 foreach ($payments as $p) {
                     $type = $p['type'] ?? ($p['mode'] ?? 'ESPECES');
                     $amount = floatval($p['amount'] ?? 0);
-                    $parts[] = ($labels[$type] ?? $type) . ' : ' . number_format($amount, 2, ',', ' ');
+                    // Fidélité : la remise en points est marquée comme telle
+                    // (elle n'est pas un encaissement).
+                    $libelle = strtoupper((string)$type) === 'FIDELITE'
+                        ? 'Points fidélité'
+                        : ($labels[$type] ?? $type);
+                    $parts[] = $libelle . ' : ' . number_format($amount, 2, ',', ' ');
                 }
                 $paymentText = implode(' | ', $parts);
             }
