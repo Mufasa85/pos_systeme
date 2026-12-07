@@ -29,6 +29,19 @@ function openProductImportModal() {
     const fileInput = document.getElementById('product-import-file');
     if (fileInput) fileInput.value = '';
 
+    /*
+     * ⚠️ Le mode est remis à « create » à chaque ouverture, et
+     *    l'interface est réalignée dessus : les options produits
+     *    (catégorie, taxe) sont masquées en mode « stock ».
+     */
+    const modeSelect = document.getElementById('product-import-mode');
+    if (modeSelect) {
+        modeSelect.value = 'create';
+    }
+    if (typeof onProductImportModeChanged === 'function') {
+        onProductImportModeChanged();
+    }
+
     const fileLabel = document.querySelector('#product-import-modal .pi-file-label');
     const fileName = document.getElementById('product-import-filename');
     if (fileLabel) fileLabel.classList.remove('is-selected');
@@ -151,6 +164,76 @@ function closeProductImportModal() {
  */
 function downloadProductImportTemplate() {
     window.location.href = APP_URL + '/api/produit/import/template';
+}
+
+/**
+ * Télécharge le modèle .xlsx de l'IMPORT DE STOCKS.
+ *
+ * ⚠️ C'est un modèle DIFFÉRENT de celui des produits : il ne porte que
+ *    `code_barres`, `nom`, `stock` et `date_expiration`.
+ */
+function downloadProductStockTemplate() {
+    window.location.href = APP_URL + '/api/produit/import/template?type=stock';
+}
+
+/**
+ * Adapte l'interface au type d'import choisi.
+ *
+ * ⚠️ En mode « stock », le catalogue n'est PAS modifié : les options
+ *    produits (catégorie par défaut, taxe, création de catégories) n'ont
+ *    aucun effet et sont masquées. Le montrer serait trompeur.
+ *
+ * ⚠️ Le bouton « Télécharger le modèle » doit pointer vers le BON
+ *    modèle : celui des stocks en mode stock, celui des produits sinon.
+ */
+function onProductImportModeChanged() {
+    const mode = document.getElementById('product-import-mode')?.value || 'create';
+    const isStock = mode === 'stock';
+
+    // Les options produits (catégorie / taxe / créer les catégories).
+    const productOptions = document.getElementById('product-import-product-options');
+    if (productOptions) {
+        productOptions.style.display = isStock ? 'none' : '';
+    }
+
+    // Le bouton du modèle stocks.
+    const stockBtn = document.getElementById('product-import-stock-template-btn');
+    if (stockBtn) {
+        stockBtn.style.display = isStock ? '' : 'none';
+    }
+
+    // L'explication sous le sélecteur de mode.
+    const hint = document.getElementById('product-import-mode-hint');
+    if (hint) {
+        if (isStock) {
+            hint.textContent = 'Le fichier ne porte que le code-barres et la quantité à ajouter. '
+                + 'Ni le nom, ni le prix, ni la catégorie ne sont modifiés.';
+        } else if (mode === 'update') {
+            hint.textContent = 'Les produits existants sont mis à jour, et leur stock est '
+                + 'REMPLACÉ par la valeur du fichier (si le fichier a une colonne stock).';
+        } else {
+            hint.textContent = 'Les produits déjà au catalogue sont laissés tels quels.';
+        }
+    }
+
+    // Les colonnes attendues.
+    const columns = document.getElementById('product-import-columns');
+    if (columns) {
+        if (isStock) {
+            columns.innerHTML = '<strong>Colonnes attendues</strong> '
+                + '<code>code_barres</code>, <code>nom</code>, <code>stock</code>, '
+                + '<code>date_expiration</code>. '
+                + '<span class="pi-hint">Seuls <b>code_barres</b> et <b>stock</b> sont obligatoires. '
+                + 'La quantité est <b>ajoutée</b> au stock déjà en place.</span>';
+        } else {
+            columns.innerHTML = '<strong>Colonnes attendues</strong> '
+                + '<code>code_barres</code>, <code>nom</code>, <code>categorie</code>, <code>prix</code>, '
+                + '<code>stock</code>, <code>stock_minimum</code>, <code>taxe</code>, <code>product_type</code>, '
+                + '<code>prod_service</code>, <code>remise_type</code>, <code>remise_value</code>, '
+                + '<code>taxe_specifique_type</code>, <code>taxe_specifique_value</code>, <code>date_expiration</code>. '
+                + '<span class="pi-hint">Seuls <b>nom</b>, <b>categorie</b> et <b>prix</b> sont obligatoires.</span>';
+        }
+    }
 }
 
 /**
@@ -629,13 +712,36 @@ function renderProductImportSummary(summary, rows) {
     // ── Cartes de résumé ──
     const summaryEl = document.getElementById('product-import-summary');
     if (summaryEl) {
-        const cards = [
-            { label: 'Créés', value: summary.created || 0, color: '#16a34a' },
-            { label: 'Mis à jour', value: summary.updated || 0, color: '#0B5E88' },
-            { label: 'Ignorés', value: summary.skipped || 0, color: '#f59e0b' },
-            { label: 'Erreurs', value: summary.errors || 0, color: '#dc2626' },
-            { label: 'Total', value: summary.total || 0, color: '#475569' },
-        ];
+        /*
+         * ⚠️ Les cartes dépendent du MODE : en mode « stock », les
+         *    compteurs utiles sont « Stock ajouté » (quantité totale) et
+         *    « Produits mis à jour » — pas « Créés ».
+         *
+         *    Montrer « Créés : 0 » alors qu'un import de stock a fonctionné
+         *    serait trompeur.
+         */
+        const mode = document.getElementById('product-import-mode')?.value || 'create';
+        const isStock = mode === 'stock';
+
+        let cards;
+        if (isStock) {
+            const quantite = Number(summary.stock_quantity || 0);
+            cards = [
+                { label: 'Stock ajouté', value: Number.isInteger(quantite) ? quantite : quantite.toFixed(2), color: '#16a34a' },
+                { label: 'Produits mis à jour', value: summary.stock_added || 0, color: '#0B5E88' },
+                { label: 'Ignorés', value: summary.skipped || 0, color: '#f59e0b' },
+                { label: 'Erreurs', value: summary.errors || 0, color: '#dc2626' },
+                { label: 'Lignes', value: summary.total || 0, color: '#475569' },
+            ];
+        } else {
+            cards = [
+                { label: 'Créés', value: summary.created || 0, color: '#16a34a' },
+                { label: 'Mis à jour', value: summary.updated || 0, color: '#0B5E88' },
+                { label: 'Ignorés', value: summary.skipped || 0, color: '#f59e0b' },
+                { label: 'Erreurs', value: summary.errors || 0, color: '#dc2626' },
+                { label: 'Total', value: summary.total || 0, color: '#475569' },
+            ];
+        }
 
         summaryEl.innerHTML = cards.map(c => `
             <div class="pi-summary-card">
