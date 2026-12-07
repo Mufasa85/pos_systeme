@@ -40,6 +40,13 @@
   }
 
   /* ── Modale ───────────────────────────────────────────────────────── */
+  /* ⚠️ z-index 1050 : la calculatrice doit passer AU-DESSUS du modal
+     « Informations Facture » (1000), car elle peut être ouverte depuis
+     ce modal (bouton de raccourci) sans le fermer. */
+  #caisse-calculatrice {
+    z-index: 1050;
+  }
+
   #caisse-calculatrice .modal-content {
     max-width: 560px;
     padding: 0;
@@ -70,6 +77,68 @@
     font-size: 0.85rem;
     color: var(--muted, #64748b);
     margin-top: 0.25rem;
+  }
+
+  /* ── Fidélité : TTC facturé barré + net à payer ──────────────────── */
+  /* Quand des points sont appliqués, le TTC affiché est BARRÉ en rouge :
+     c'est le montant facturé (DGI), pas ce que le client donne. Le net
+     à payer est mis en avant. */
+  .calcx-recap.has-fidelite .calcx-recap-label {
+    color: #b91c1c;
+  }
+  .calcx-recap.has-fidelite .calcx-recap-total {
+    color: #b91c1c;
+    text-decoration: line-through;
+    text-decoration-thickness: 2px;
+    font-size: 1.5rem;
+  }
+  .calcx-recap-fidelite {
+    margin-top: 0.75rem;
+    padding-top: 0.6rem;
+    border-top: 1px dashed var(--border, #e2e8f0);
+  }
+  .calcx-recap-fidelite-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.85rem;
+    color: #0B5E88;
+  }
+  .calcx-recap-fidelite-net {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-top: 0.45rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--border, #e2e8f0);
+    font-size: 0.72rem;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: var(--muted, #64748b);
+  }
+  .calcx-recap-fidelite-net span:last-child {
+    font-size: 1.35rem;
+    font-weight: 800;
+    letter-spacing: 0;
+    color: #0B5E88;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .calcx-fidelite-fill {
+    width: 100%;
+    margin-top: 0.6rem;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.85rem;
+    font-weight: 700;
+    color: #fff;
+    background: #0B5E88;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .calcx-fidelite-fill:hover {
+    background: #094b6d;
   }
 
   .calcx-rate {
@@ -200,10 +269,35 @@
     <div style="padding: 1.25rem;">
 
       <!-- Total à payer (le TTC du panier) -->
+      <!--
+        ⚠️ FIDÉLITÉ : quand des points sont appliqués, ce bloc affiche les
+        DEUX montants :
+          - le TTC facturé (barré, en rouge) : c'est ce qui part à la DGI ;
+          - le NET À PAYER : c'est le montant que le client doit donner.
+        Sans points, l'affichage reste exactement celui d'avant (un seul
+        montant) : le calcul du change et le contrôle de vente ne bougent
+        pas. cf. docs/FIDELITE_CALCULS.md
+      -->
       <div class="calcx-recap">
-        <div class="calcx-recap-label">Total à payer</div>
+        <div class="calcx-recap-label" id="calcx-recap-label">Total à payer</div>
         <div class="calcx-recap-total" id="calcx-total">0.00 Fc</div>
         <div class="calcx-recap-usd" id="calcx-total-usd">—</div>
+
+        <!-- Bloc fidélité : masqué si aucun point n'est appliqué -->
+        <div class="calcx-recap-fidelite" id="calcx-fidelite" style="display: none;">
+          <div class="calcx-recap-fidelite-row">
+            <span id="calcx-fidelite-label">Points fidélité</span>
+            <span id="calcx-fidelite-remise">0.00 Fc</span>
+          </div>
+          <div class="calcx-recap-fidelite-net">
+            <span>NET À PAYER</span>
+            <span id="calcx-fidelite-net">0.00 Fc</span>
+          </div>
+          <!-- Bouton d'aide au vendeur : pré-remplit le montant reçu -->
+          <button type="button" id="calcx-fidelite-fill" class="calcx-fidelite-fill">
+            Encaisser le net à payer
+          </button>
+        </div>
       </div>
 
       <!-- Taux DGI du jour -->
@@ -230,7 +324,7 @@
           <span id="calcx-out-received">0.00 Fc</span>
         </div>
         <div class="calcx-result-row">
-          <span>Total à payer</span>
+          <span id="calcx-out-total-label">Total à payer</span>
           <span id="calcx-out-total">0.00 Fc</span>
         </div>
         <div class="calcx-result-row calcx-change" id="calcx-row-change">
@@ -242,7 +336,7 @@
           <span id="calcx-out-change-usd">0.00 USD</span>
         </div>
         <div class="calcx-result-row calcx-missing" id="calcx-row-missing" style="display: none;">
-          <span>MONTANT INSUFFISANT — il manque</span>
+          <span id="calcx-missing-label">MONTANT INSUFFISANT — il manque</span>
           <span id="calcx-out-missing">0.00 Fc</span>
         </div>
       </div>
