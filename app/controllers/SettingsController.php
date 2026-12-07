@@ -8,6 +8,26 @@ use App\Services\ImageProcessor;
 
 class SettingsController extends Controller
 {
+    /**
+     * Paramètres GLOBAUX (societe) — exclus de l'écriture par boutique.
+     *
+     * ⚠️ Ces clés ne doivent JAMAIS être écrites avec un `shop_id` : elles
+     *    portent une règle qui vaut pour toute l'enseigne (la valeur du
+     *    point de fidélité, par exemple). Une ligne par boutique
+     *    court-circuite le fallback de `Settings::get($key, $shopId)` et
+     *    rend le calcul des points incohérent d'un magasin à l'autre.
+     *
+     *    Elles sont écrites par `FideliteController::updateParametres()`, qui
+     *    force `shop_id = NULL`.
+     */
+    private const PARAMETRES_GLOBAUX = [
+        'fidelite_seuil_fc',
+        'fidelite_valeur_point_fc',
+        'fidelite_plafond_pct',
+        'fidelite_expire_mois',
+        'fidelite_active',
+    ];
+
     private $settingsModel;
 
     public function __construct()
@@ -60,18 +80,25 @@ class SettingsController extends Controller
                 'store_ice'     => $shop['ice'] ?? '',
                 'store_rccm'    => $shop['rccm'] ?? '',
                 'store_isf'     => $shop['isf'] ?? '',
-                'store_homologation' => !empty($shop['homologation']),
                 'store_logo'    => !empty($shop['logo']) ? '/' . $shop['logo'] : '',
 
                 // Informations POS
-                'shop_id'      => $shop['id'] ?? null,
                 'pdv'          => $shop['pdv'] ?? '',
                 'nid'          => $shop['nid'] ?? '',
                 'token'        => $shop['token'] ?? '',
                 'port'         => $shop['port'] ?? '',
-                'service_type' => $shop['service_type_id'] ?? 'Caisse',
             ]);
         }
+
+        // ⚠️ L'homologation DGI est toujours présente, quelle que soit la
+        // source de l'identité (boutique OU société) : elle décide si le
+        // magasin est assujéti à la TVA (cf. `isShopAssujeti()` côté JS,
+        // qui verrouille le type de facture sur FV quand elle est fausse).
+        //
+        // Elle doit sortir de l'émetteur : pour un super_admin (source
+        // 'company'), c'est l'homologation de la boutique qui porte la vente
+        // qui reste opposable — cf. DgiTokenResolver::companyEmitter().
+        $settings['store_homologation'] = (bool)($emitter['homologation'] ?? false);
 
         if ($sessionShop) {
             $settings['shop_id'] = $sessionShop['id'] ?? null;
@@ -168,7 +195,25 @@ class SettingsController extends Controller
             }
 
             // Les autres clés restent dans settings (theme, paper_type, tax_rate, etc.)
-            $settingsKeys = array_diff(array_keys($input), array_keys($shopFields), ['service_type']);
+            //
+            // ⚠️ Les paramètres de FIDÉLITÉ sont EXCLUS de cette liste : ils
+            //    sont GLOBAUX (societe), pas par boutique. Les points sont
+            //    utilisables dans TOUS les magasins, donc la valeur du point
+            //    doit etre identique partout — sinon un client voit son solde
+            //    valoir 10 000 Fc dans un magasin et 5 000 Fc dans un autre.
+            //
+            //    Écrire une ligne par boutique ici casserait le fallback de
+            //    `Settings::get($key, $shopId)` (qui lit d'abord la ligne
+            //    boutique) : le magasin concerned aurait son propre taux et
+            //    le solde global deviendrait incoherent.
+            //
+            //    La seule porte d'entrée est `FideliteController::updateParametres`,
+            //    qui force `shop_id = NULL` (valeur société).
+            $settingsKeys = array_diff(
+                array_keys($input),
+                array_merge(array_keys($shopFields), ['service_type']),
+                self::PARAMETRES_GLOBAUX
+            );
             foreach ($settingsKeys as $key) {
                 $this->settingsModel->set($key, $input[$key], $shopId);
             }
