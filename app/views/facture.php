@@ -179,6 +179,28 @@ $clientNif = $sale['client_nif'] ?? '';
                 <span>TOTAL TTC:</span>
                 <span><?= number_format(floatval($sale['total'] ?? 0), 2, '.', '') ?> Fc</span>
             </div>
+            <?php
+            // ── Fidélité ──────────────────────────────────────────────────
+            // La remise en points est un MODE DE RÈGLEMENT : le TOTAL TTC
+            // ci-dessus reste le montant facturé (celui de la DGI). On
+            // affiche la remise en points et le net à payer À PART.
+            //
+            // Ces colonnes sont dénormalisées dans `ventes` : la facture
+            // imprimée côté serveur ne doit pas dépendre du JavaScript.
+            $pointsUtilises = (int) ($sale['points_utilises'] ?? 0);
+            $valeurPoints = (float) ($sale['valeur_points_fc'] ?? 0);
+            if ($pointsUtilises > 0 && $valeurPoints > 0):
+                $netAPayer = round(floatval($sale['total'] ?? 0) - $valeurPoints, 2);
+                ?>
+                <div class="receipt-total-row" style="font-size: 11px; color: #166534;">
+                    <span>Points fidélité (<?= $pointsUtilises ?> pts):</span>
+                    <span>− <?= number_format($valeurPoints, 2, '.', '') ?> Fc</span>
+                </div>
+                <div class="receipt-total-row" style="font-size: 12px; font-weight: bold; color: #0f172a;">
+                    <span>NET À PAYER:</span>
+                    <span><?= number_format($netAPayer, 2, '.', '') ?> Fc</span>
+                </div>
+            <?php endif; ?>
             <div style="margin: 10px 0; font-size: 11px; color: #333; border: 1px dashed #ccc; padding: 8px; border-radius: 4px; text-align: left;">
                 <div style="font-weight: bold; text-decoration: underline; margin-bottom: 4px;">Commentaire/Remarque :</div>
                 <div><?= !empty($sale['comment']) ? htmlspecialchars($sale['comment']) : 'Aucun commentaire' ?></div>

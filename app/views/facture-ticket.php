@@ -178,6 +178,26 @@ $isHomologueeLocal = !empty($storeInfo['homologation']);
                     <span>TOTAL TTC:</span>
                     <span><?= number_format(floatval($sale['total'] ?? 0), 2, '.', '') ?> Fc</span>
                 </div>
+                <?php
+                // ── Fidélité ──────────────────────────────────────────────
+                // La remise en points est un MODE DE RÈGLEMENT : le TOTAL TTC
+                // reste le montant facturé. On affiche la remise et le net
+                // à payer À PART (cf. app/views/facture.php pour la version
+                // A4/A5).
+                $pointsUtilisesTicket = (int) ($sale['points_utilises'] ?? 0);
+                $valeurPointsTicket = (float) ($sale['valeur_points_fc'] ?? 0);
+                if ($pointsUtilisesTicket > 0 && $valeurPointsTicket > 0):
+                    $netAPayerTicket = round(floatval($sale['total'] ?? 0) - $valeurPointsTicket, 2);
+                    ?>
+                    <div class="receipt-total-row" style="font-size: 11px; color: #166534;">
+                        <span>Points fidélité (<?= $pointsUtilisesTicket ?> pts):</span>
+                        <span>− <?= number_format($valeurPointsTicket, 2, '.', '') ?> Fc</span>
+                    </div>
+                    <div class="receipt-total-row" style="font-size: 12px; font-weight: bold; color: #0f172a;">
+                        <span>NET À PAYER:</span>
+                        <span><?= number_format($netAPayerTicket, 2, '.', '') ?> Fc</span>
+                    </div>
+                <?php endif; ?>
             </div>
             <div class="receipt-footer">
                 <div id="ticket-qrcode" class="qrcode-container"></div>

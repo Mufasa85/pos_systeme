@@ -279,8 +279,39 @@
 
                 const response = await fetch(APP_URL + "/api/produit?code_barres=" + encodeURIComponent(barcode));
 
+                // ⚠️ SCOPÉ À LA BOUTIQUE (migration 2026_12_05) : le
+                //    code-barres n'est plus unique globalement.
+                //      - 404 : le code n'existe pas dans MA boutique
+                //        (il peut exister dans une autre) → on ne vend rien ;
+                //      - 409 : le code existe dans plusieurs boutiques
+                //    (super_admin) → il faut CHOISIR.
+                if (response.status === 409) {
+                    const data = await response.json().catch(() => ({}));
+                    const matches = Array.isArray(data.matches) ? data.matches : [];
+                    const liste = matches
+                        .map(m => (m.shop_name || 'Boutique ' + m.shop_id) + ' — ' + m.nom)
+                        .join(' | ');
+
+                    document.getElementById("loadingStatus").classList.remove("loading");
+                    document.getElementById("resultStatus").className = "status error";
+                    document.getElementById("resultStatus").textContent =
+                        "✗ Ce code-barres existe dans plusieurs boutiques : " + liste;
+                    document.getElementById("rescanBtn").style.display = "block";
+                    return;
+                }
+
                 if (!response.ok) {
-                    throw new Error("Erreur réponse API");
+                    document.getElementById("loadingStatus").classList.remove("loading");
+                    document.getElementById("resultStatus").className = "status error";
+                    document.getElementById("resultStatus").textContent =
+                        "✗ Code-barres introuvable dans votre boutique";
+                    document.getElementById("rescanBtn").style.display = "block";
+
+                    setTimeout(() => {
+                        isProcessing = false;
+                        lastScannedCode = null;
+                    }, 3000);
+                    return;
                 }
 
                 const product = await response.json();
