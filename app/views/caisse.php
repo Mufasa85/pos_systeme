@@ -324,6 +324,18 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
   }
   .brouillon-item-actions { display: flex; gap: 0.35rem; flex-shrink: 0; }
   .brouillon-item-actions .btn { padding: 0.35rem 0.6rem; font-size: 0.75rem; }
+
+  /* ── Fidélité : le TTC facturé est barré quand des points sont
+        appliqués. Il reste le montant FACTURÉ (DGI) ; le NET À PAYER
+        est affiché juste en dessous par le module Fidelite. ─────────── */
+  #cart-total-row.has-fidelite span:first-child {
+    color: #b91c1c !important;
+  }
+  #cart-total-row.has-fidelite span:last-child {
+    color: #b91c1c !important;
+    text-decoration: line-through;
+    text-decoration-thickness: 2px;
+  }
 </style>
 <div id="page-caisse" class="page <?= $page == 'caisse' ? 'active' : '' ?>">
   <!-- Conteneur de toasts en haut de la page.
@@ -487,10 +499,15 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
 
         <span id="subtotal">0.00 Fc</span>
       </div>
-      <div class="total-row total-final">
+      <div class="total-row total-final" id="cart-total-row">
         <span>TOTAL TTC</span>
         <span id="total">0.00 Fc</span>
       </div>
+      <!-- Fidélité : remise en points + net à payer.
+           ⚠️ Le TTC ci-dessus reste le montant FACTURÉ (celui de la DGI) :
+           il ne bouge jamais. Les points sont un mode de règlement, pas une
+           remise commerciale. cf. public/assets/js/fidelite.js -->
+      <div id="cart-fidelite" style="display: none;"></div>
       <div class="total-row" style="font-size: 0.8rem; color: #64748b; justify-content: center; margin-top: 4px; min-height: 24px;">
         <span id="currency-loader" style="display: none; align-items: center; justify-content: center;">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2" style="animation: spin 1s linear infinite;">
@@ -760,11 +777,46 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
             </svg>
             Mode de Paiement
           </span>
-          <button id="add-payment-line-btn" type="button" onclick="addModalPaymentLine()" style="background: #0B5E88; color: #fff; border: none; border-radius: 6px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1rem; line-height: 1;">+</button>
+          <span style="display: flex; align-items: center; gap: 0.5rem;">
+            <!-- Raccourci vers la calculatrice : le caissier peut convertir
+                 le montant reçu (USD → Fc) sans perdre sa saisie. -->
+            <button id="modal-calculator-btn" type="button" onclick="openCaisseCalculatrice()"
+                    title="Ouvrir la calculatrice (taux DGI du jour)"
+                    style="display: flex; align-items: center; gap: 4px; background: #fff; color: #0B5E88; border: 1px solid #86efac; border-radius: 6px; padding: 3px 8px; cursor: pointer; font-size: 0.7rem; font-weight: 700; text-transform: none;">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="4" y="2" width="16" height="20" rx="2" ry="2"></rect>
+                <line x1="8" y1="6" x2="16" y2="6"></line>
+                <line x1="8" y1="10" x2="16" y2="10"></line>
+                <line x1="8" y1="14" x2="16" y2="14"></line>
+                <line x1="8" y1="18" x2="12" y2="18"></line>
+              </svg>
+              Calculatrice
+            </button>
+            <button id="add-payment-line-btn" type="button" onclick="addModalPaymentLine()" style="background: #0B5E88; color: #fff; border: none; border-radius: 6px; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1rem; line-height: 1;">+</button>
+          </span>
         </div>
         <div id="modal-payments-list" style="display: flex; flex-direction: column; gap: 0.5rem;">
           <!-- payment lines will be inserted here -->
         </div>
+
+        <!-- ── Fidélité : montants de référence du règlement ────────────
+             Quand des points sont appliqués, le montant à encaisser est le
+             NET À PAYER (TTC − remise). Le TTC reste le montant FACTURÉ
+             (DGI) : il est barré, pas modifié.
+
+             ⚠️ Ce bloc est masqué si aucun point n'est appliqué (le
+                comportement d'origine : un seul montant, le TTC). -->
+        <div id="modal-fidelite-totaux" style="display: none; margin-top: 0.75rem; padding: 0.6rem 0.75rem; background: #fffbeb; border: 1px solid #fcd34d; border-radius: 8px;">
+          <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem;">
+            <span style="font-size: 0.72rem; color: #92400e; font-weight: 600;">Total facturé (TTC)</span>
+            <span id="modal-fidelite-ttc" style="font-size: 0.95rem; color: #b91c1c; text-decoration: line-through; text-decoration-thickness: 2px; font-weight: 700;"></span>
+          </div>
+          <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; margin-top: 0.35rem; padding-top: 0.35rem; border-top: 1px solid #fcd34d;">
+            <span style="font-size: 0.72rem; color: #92400e; font-weight: 700; text-transform: uppercase; letter-spacing: 1px;">NET À PAYER</span>
+            <span id="modal-fidelite-net" style="font-size: 1.2rem; color: #0B5E88; font-weight: 800;"></span>
+          </div>
+        </div>
+
         <div id="modal-payment-summary" style="margin-top: 0.75rem; padding: 0.5rem; background: #fff; border-radius: 8px; text-align: center; font-weight: 600; display: none;">
           <span id="modal-payment-summary-label" style="color: #166534;"></span>
           <span id="modal-payment-summary-amount" style="color: #0B5E88; font-size: 1.1rem;"></span>
@@ -835,6 +887,39 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
           </div>
           <!-- Message de recherche -->
           <div id="modal-client-search-message" style="font-size: 0.7rem; margin-top: 6px; display: none;"></div>
+        </div>
+
+        <!-- ── Fidélité ────────────────────────────────────────────────
+             La zone de fidélité n'apparaît qu'après avoir identifié un
+             client (le solde est porté par la fiche client).
+
+             ⚠️ Les points n'entrent PAS dans les montants de la facture :
+                le TTC facturé reste inchangé. Les points sont un MODE DE
+                RÈGLEMENT : le ticket affiche le TTC, puis la remise en
+                points, puis le net à payer.
+        -->
+        <div id="modal-fidelite-section" style="display: none; margin-top: 12px; padding: 12px; background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%); border: 1px solid #fcd34d; border-radius: 10px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+            <span style="font-size: 0.7rem; font-weight: 700; color: #92400e; text-transform: uppercase; letter-spacing: 0.03em;">Fidélité</span>
+            <span id="modal-fidelite-solde" style="font-size: 0.75rem; font-weight: 700; color: #166534;"></span>
+          </div>
+
+          <div style="display: flex; gap: 8px; align-items: flex-end;">
+            <div style="flex: 1;">
+              <label for="modal-fidelite-choix" style="font-size: 0.7rem; color: #92400e; display: block; margin-bottom: 4px;">Utilisation</label>
+              <select id="modal-fidelite-choix" class="client-number-input" style="width: 100%;" onchange="onFideliteChoixChange()">
+                <option value="0">Aucun point</option>
+                <option value="max">Utiliser le maximum</option>
+                <option value="manuel">Nombre précis</option>
+              </select>
+            </div>
+            <div id="modal-fidelite-manuel-wrap" style="display: none; width: 110px;">
+              <label for="modal-fidelite-manuel" style="font-size: 0.7rem; color: #92400e; display: block; margin-bottom: 4px;">Points</label>
+              <input type="number" id="modal-fidelite-manuel" class="client-number-input" min="0" step="1" value="0" style="width: 100%;" oninput="onFideliteChoixChange()">
+            </div>
+          </div>
+
+          <div id="modal-fidelite-info" style="font-size: 0.7rem; margin-top: 8px; color: #78350f;"></div>
         </div>
 
         <!-- Boutons -->
@@ -1017,4 +1102,4 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
        ⚠️ Le NOYAU doit précéder l'INTERFACE : celle-ci lit
        `window.CaisseCalculatriceCore` au chargement. -->
   <script src="/assets/js/caisse-calculatrice-core.js?v=1.0.0"></script>
-  <script src="/assets/js/caisse-calculatrice.js?v=1.0.0"></script>
+  <script src="/assets/js/caisse-calculatrice.js?v=1.0.2"></script>
