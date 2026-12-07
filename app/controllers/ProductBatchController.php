@@ -47,6 +47,19 @@ class ProductBatchController extends Controller
             return;
         }
 
+        // ⚠️ GARDE DE BOUTIQUE (correction R9, migration 2026_12_05) :
+        //    un lot porte la boutique de son produit (`shop_id` est
+        //    dé-normalisé). Ajouter du stock au produit d'une AUTRE
+        //    boutique modifierait le stock de CETTE boutique — et
+        //    l'écran « Lots » de l'une ne verrait pas le lot de l'autre.
+        $sessionShopId = $this->getShopId();
+        if ($sessionShopId && (int)($product['shop_id'] ?? 0) !== (int)$sessionShopId) {
+            $this->status(400)->json([
+                'error' => 'Produit d\'une autre boutique : ajout de stock refusé.',
+            ]);
+            return;
+        }
+
         $batchModel = new ProductBatch();
         $id = $batchModel->create([
             'product_id' => $productId,

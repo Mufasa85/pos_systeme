@@ -85,6 +85,10 @@ class ProductController extends Controller
      * Le produit est renvoyé avec les mêmes champs que `findByBarcode()`
      * (stock, lots, taxes), pour que le panier ait toutes les
      * informations dont il a besoin.
+     *
+     * ⚠️ SCOPÉ À LA BOUTIQUE (migration 2026_12_05) : un produit d'une
+     *    AUTRE boutique renvoie 404. Sans ce filtre, la caisse pouvait
+     *    récupérer le prix et le stock d'un produit d'une autre boutique.
      */
     public function show($id)
     {
@@ -100,9 +104,32 @@ class ProductController extends Controller
             return;
         }
 
+        // La boutique du produit doit être celle de la session.
+        $shopId = $this->getShopId();
+        if ($shopId && (int)($product['shop_id'] ?? 0) !== (int)$shopId) {
+            $this->status(404)->json(['error' => 'Produit introuvable']);
+            return;
+        }
+
         $this->json($product);
     }
 
+    /**
+     * Récupère un produit par son code-barres — LE CHEMIN DU SCANNER.
+     *
+     * ⚠️ SCOPÉ À LA BOUTIQUE DE SESSION (correction R9, migration
+     *    2026_12_05) : le code-barres n'est plus unique globalement, donc
+     *    un caissier qui scanne le code d'un produit d'une AUTRE boutique
+     *    obtenait ce produit — avec son prix et ses lots — donc une VENTE
+     *    ERRONÉE SILENCIEUSE. Le code d'une autre boutique renvoie
+     *    désormais 404.
+     *
+     * ⚠️ Cas du super_admin (pas de boutique de session) : le même
+     *    code-barres peut porter un produit dans PLUSIEURS boutiques. La
+     *    réponse est alors un 409 + la liste des boutiques candidates, pour
+     *    que l'utilisateur CHOISISSE au lieu de vendre le produit
+     *    d'une boutique au hasard.
+     */
     public function find()
     {
         $barcode = $this->sanitaze(trim($_GET['code_barres'] ?? ''));
@@ -112,7 +139,40 @@ class ProductController extends Controller
         }
 
         $productModel = new Product();
-        $product = $productModel->findByBarcode($barcode);
+
+        // Le super_admin n'a pas de boutique de session : il voit le
+        // catalogue entier, donc l'ambiguïté est réelle et visible.
+        if ($this->isSuperAdmin()) {
+            $matches = $productModel->findProductsByBarcode($barcode);
+            if (count($matches) > 1) {
+                $this->status(409)->json([
+                    'error'   => 'code_barres_ambigu',
+                    'message' => 'Ce code-barres existe dans plusieurs boutiques. Choisissez la boutique.',
+                    'matches' => array_map(static function (array $m): array {
+                        return [
+                            'id'          => (int)$m['id'],
+                            'nom'         => (string)$m['nom'],
+                            'code_barres' => (string)$m['code_barres'],
+                            'shop_id'     => $m['shop_id'] !== null ? (int)$m['shop_id'] : null,
+                            'shop_name'   => (string)($m['shop_name'] ?? ''),
+                            'prix'        => (float)$m['prix'],
+                        ];
+                    }, $matches),
+                ]);
+                return;
+            }
+
+            if (count($matches) === 1) {
+                echo json_encode($productModel->enrichProduct($matches[0]));
+                return;
+            }
+
+            self::status(404)->json(['error' => 'Produit introuvable']);
+            return;
+        }
+
+        $shopId = $this->getShopId();
+        $product = $productModel->findByBarcode($barcode, $shopId !== null ? (int)$shopId : null);
         if ($product) {
             echo json_encode($product);
         } else {
@@ -153,9 +213,22 @@ class ProductController extends Controller
             return;
         }
 
-        // Vérifier si le code-barres existe déjà
+        // ⚠️ La boutique est RÉSOLUE AVANT le contrôle d'unicité : c'est
+        //    elle qui porte l'unicité du code-barres (migration
+        //    2026_12_05). Un super_admin DOIT donc choisir une boutique.
+        $shopId = $this->resolveTargetShopId();
+        if ($shopId === null) {
+            $this->status(400)->json([
+                'success' => false,
+                'error'   => 'Boutique de destination obligatoire',
+            ]);
+            return;
+        }
+        $data['shop_id'] = $shopId;
+
+        // Vérifier si le code-barres existe déjà DANS CETTE BOUTIQUE
         $productModel = new Product();
-        $existingProduct = $productModel->findByBarcode($data['code_barres']);
+        $existingProduct = $productModel->findByBarcode($data['code_barres'], $shopId);
         if ($existingProduct) {
             $this->status(409)->json(['error' => 'Ce code-barres existe déjà pour le produit: ' . $existingProduct['nom']]);
             return;
@@ -167,9 +240,6 @@ class ProductController extends Controller
             $data['image'] = $processedImage;
         }
 
-        $data['shop_id'] = $this->getShopId();
-
-        $productModel = new Product();
         $id = $productModel->create($data);
 
         // Creer un lot initial si un stock est fourni
@@ -205,10 +275,26 @@ class ProductController extends Controller
         $oldProduct = $productModel->findById($id);
         $oldImage = $oldProduct ? $oldProduct['image'] : '';
 
+        if (!$oldProduct) {
+            $this->status(404)->json(['error' => 'Produit introuvable']);
+            return;
+        }
+
+        // ⚠️ La boutique porte l'unicité du code-barres (migration
+        //    2026_12_05) : c'est elle qui décide si le code-barres est
+        //    déjà pris. On prend celle du produit MODIFIÉ (un produit
+        //    appartient à une boutique, et l'admin ne la change pas ici).
+        $shopId = (int)($oldProduct['shop_id'] ?? 0);
+        if ($shopId <= 0) {
+            $this->status(400)->json(['error' => 'Produit sans boutique : rien à modifier']);
+            return;
+        }
+
         // Vérifier si le code-barres existe déjà pour un autre produit
+        // DE CETTE BOUTIQUE.
         $newBarcode = $this->sanitaze($_POST['code_barres'] ?? '');
-        $existingProduct = $productModel->findByBarcode($newBarcode);
-        if ($existingProduct && $existingProduct['id'] != $id) {
+        $existingProduct = $productModel->findByBarcode($newBarcode, $shopId);
+        if ($existingProduct && (int)$existingProduct['id'] !== (int)$id) {
             $this->status(409)->json(['error' => 'Ce code-barres existe déjà pour le produit: ' . $existingProduct['nom']]);
             return;
         }
@@ -244,7 +330,9 @@ class ProductController extends Controller
             }
         }
 
-        $data['shop_id'] = $this->getShopId();
+        // La boutique du produit est IMMUABLE ici : elle porte l'unicité
+        // du code-barres et le rattachement des lots.
+        $data['shop_id'] = $shopId;
 
         // Notification si le prix a changé
         if ($oldProduct && (float)$oldProduct['prix'] !== (float)$data['prix']) {
@@ -277,6 +365,45 @@ class ProductController extends Controller
         } else {
             $this->status(400)->json(['error' => 'ID manquant ' . $id]);
         }
+    }
+
+    /**
+     * La boutique de destination d'un produit créé ou modifié.
+     *
+     * ⚠️ Depuis la migration 2026_12_05, `produits.shop_id` est NOT NULL :
+     *    un produit sans boutique n'existe plus (c'est ce qui ferme le
+     *    trou « deux lignes NULL avec le même code-barres » de l'UNIQUE
+     *    composite). Un super_admin doit donc CHOISIR une boutique.
+     *
+     *    Pour un admin simple, c'est SA boutique de session. Pour un
+     *    super_admin, c'est le `shop_id` transmis (POST) s'il est valide
+     *    et actif, sinon null → l'appelant refuse.
+     *
+     * @return int|null L'id de la boutique, ou null si elle n'a pas pu
+     *                 être déterminée.
+     */
+    private function resolveTargetShopId(): ?int
+    {
+        $sessionShopId = $this->getShopId();
+        if ($sessionShopId) {
+            return (int)$sessionShopId;
+        }
+
+        if (!$this->isSuperAdmin()) {
+            return null;
+        }
+
+        $requested = (int)($_POST['shop_id'] ?? 0);
+        if ($requested <= 0) {
+            return null;
+        }
+
+        $shop = (new \App\Models\Shop())->findById($requested);
+        if (!$shop || empty($shop['actif'])) {
+            return null;
+        }
+
+        return $requested;
     }
 
     /**
