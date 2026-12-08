@@ -1102,4 +1102,4 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
        ⚠️ Le NOYAU doit précéder l'INTERFACE : celle-ci lit
        `window.CaisseCalculatriceCore` au chargement. -->
   <script src="/assets/js/caisse-calculatrice-core.js?v=1.0.0"></script>
-  <script src="/assets/js/caisse-calculatrice.js?v=1.0.2"></script>
+  <script src="/assets/js/caisse-calculatrice.js?v=1.0.3"></script>

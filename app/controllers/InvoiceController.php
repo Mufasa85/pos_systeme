@@ -121,7 +121,64 @@ class InvoiceController extends Controller
             'details' => $details,
             'storeInfo' => $storeInfo,
             'baseUrl' => $baseUrl,
+            'tauxChange' => $this->tauxChange(),
         ]);
+    }
+
+    /**
+     * Etat du taux de change pour les vues de facture.
+     *
+     * ⚠️ Les pages `/facture` et `/facture?ref=` sont PUBLIQUES : elles
+     *    n'ont pas de session fiable, donc pas d'appel a `/api/taux-change`
+     *    (qui exige une session authentifiee). On resout donc l'etat du
+     *    taux COTE SERVEUR et on le passe a la vue.
+     *
+     * En mode super_admin, `show_on_invoice` vaut false : les lignes
+     * « TAUX DU JOUR » et « Equivalent en USD » ne doivent pas figurer sur
+     *    un document de facturation.
+     *
+     * @return array{rate:float, source:string, show_on_invoice:bool}
+     */
+    private function tauxChange(): array
+    {
+        $service = new \App\Services\TauxChangeService();
+        $config = $service->loadConfig();
+
+        // Mode super_admin : aucun appel reseau n'est necessaire (le taux
+        // vient de la configuration).
+        if ($config[0] === \App\Services\TauxChangeService::SOURCE_SUPER_ADMIN) {
+            $resolved = $service->resolve($config, null);
+
+            return [
+                'rate'            => $resolved['rate'],
+                'source'          => $resolved['source'],
+                'show_on_invoice' => $resolved['show_on_invoice'],
+            ];
+        }
+
+        // Mode officiel : on lit le cache de session, et on interroge l'API
+        // OSAT si le cache est froid.
+        //
+        // ⚠️ Le cache de session peut etre vide meme pour une page
+        //    AUTHENTIFIEE (`/facture?id=`) : dans ce cas, on va chercher le
+        //    taux. Sans cela, la ligne « TAUX DU JOUR » afficherait « - »
+        //    alors qu'elle s'affichait avant (regression).
+        //
+        //    Pour la page PUBLIQUE (`/facture?ref=`), l'API OSAT est
+        //    interrogeee une fois puis le taux est mis en cache 6 h : on ne
+        //    frappe pas l'API a chaque affichage.
+        $official = (new \App\Services\OfficialCurrencyService())->getRate();
+
+        $resolved = $service->resolve(
+            $config,
+            $official !== null ? (float) $official['rate'] : null
+        );
+
+        return [
+            'rate'            => $resolved['rate'],
+            'source'          => $resolved['source'],
+            'show_on_invoice' => $resolved['show_on_invoice'],
+        ];
     }
 
     /**
@@ -205,6 +262,10 @@ class InvoiceController extends Controller
         $baseUrl = $protocol . '://' . $host;
 
         // Charger la vue style ticket (showPreview) - sans sidebar, PUBLIC
+        // ⚠️ Page PUBLIQUE : pas de session fiable, donc l'etat du taux est
+        //    resolu COTE SERVEUR (cf. `tauxChange()`).
+        $tauxChange = $this->tauxChange();
+
         require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'views/layout/header-minimal.php';
         require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'views/facture-ticket.php';
         require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'views/layout/footer-minimal.php';

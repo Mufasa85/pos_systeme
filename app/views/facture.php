@@ -5,6 +5,15 @@ $invoiceNumber = $sale['numero_facture'] ?? '';
 $storeIsf     = $storeInfo['isf'] ?? '';
 $isDgiRegistered = !empty($sale['counters']) || !empty($sale['codeDEFDGI']) || !empty($sale['nim']);
 $localQrData  = $sale['qrCode'] ?? '';
+
+// ── Taux de change ──────────────────────────────────────────────
+// ⚠️ Page PUBLIQUE : l'etat du taux est resolu COTE SERVEUR
+//    (cf. InvoiceController::tauxChange) et passe ici. En mode
+//    super_admin, `show_on_invoice` vaut false : les lignes
+//    « TAUX DU JOUR » et « Equivalent en USD » ne doivent pas figurer
+//    sur un document de facturation (le taux n'est pas officiel).
+$tauxChangeRate = (float)($tauxChange['rate'] ?? 0);
+$tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
 ?>
 <div class="no-print" style="width: 100%; padding: 1rem; display: flex; justify-content: space-between; align-items: center; max-width: 420px; margin: 0 auto;">
     <h2 style="margin: 0; font-size: 1.125rem; color: #333;">Détails de la facture</h2>
@@ -508,7 +517,9 @@ $clientNif = $sale['client_nif'] ?? '';
             } catch (e) {}
             var totalTTC = parseFloat(info.total || 0);
             var tva = parseFloat(info.vtotal || 0);
-            var usdRate = (typeof window.USD_RATE !== 'undefined' && window.USD_RATE > 0) ? window.USD_RATE : 0;
+            // ⚠️ Le taux vient de l'etat resolu COTE SERVEUR (pas d'un
+            //    appel `/api/taux-change` : cette page est publique).
+            var usdRate = <?= $tauxChangeRate > 0 ? $tauxChangeRate : 0 ?>;
             var invNum = info.invoice_number || invoiceNumber;
 
             var html = '';
@@ -580,8 +591,13 @@ $clientNif = $sale['client_nif'] ?? '';
             html += taxBreakdownHtml(info.ht_tva);
             html += '<div class="receipt-total-row"><span>Total TVA:</span><span>' + tva.toFixed(2) + ' Fc</span></div>';
             html += '<div class="receipt-total-row grand-total"><span>TOTAL TTC:</span><span>' + totalTTC.toFixed(2) + ' Fc</span></div>';
-            html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span></div>';
-            html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Equivalent en USD :</span><span>' + (usdRate ? (totalTTC / usdRate).toFixed(2) + ' $' : '-') + '</span></div>';
+            // ⚠️ Les lignes du taux ne s'affichent que si le taux est
+            //    OFFICIEL (source DGI). En mode super_admin, le taux n'est
+            //    pas un taux de la DGI : il ne figure pas sur une facture.
+            if (<?= $tauxAffiche ? 'true' : 'false' ?>) {
+                html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span></div>';
+                html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Equivalent en USD :</span><span>' + (usdRate ? (totalTTC / usdRate).toFixed(2) + ' $' : '-') + '</span></div>';
+            }
             html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Nombre d\'article(s):</span><span>' + totalQty.toFixed(2) + '</span></div>';
             html += '<div style="text-align:center; font-size:12px; color:#888; font-style:italic; margin-top:2px;">Arrêté la présente proforma à la somme de ' + numToFr(totalTTC) + ' congolais toutes taxes comprises</div>';
             if (info.isf || info.store_isf) {
@@ -653,16 +669,11 @@ $clientNif = $sale['client_nif'] ?? '';
         }
 
         async function loadCurrencyRate() {
-            try {
-                var res = await fetch((window.APP_URL || '') + '/api/currency');
-                var data = await res.json();
-                if (data && data.success && data.data) {
-                    var rate = (Array.isArray(data.data) ? data.data[0] : data.data).rate;
-                    if (rate && rate > 1) {
-                        window.USD_RATE = rate;
-                    }
-                }
-            } catch (e) {}
+            // ⚠️ Cette page est PUBLIQUE : `/api/taux-change` exige une
+            //    session (401). Le taux a donc deja ete resolu COTE SERVEUR
+            //    et injecte dans la page (`usdRate`). On ne fait plus
+            //    d'appel reseau ici.
+            window.USD_RATE = <?= $tauxChangeRate > 0 ? $tauxChangeRate : 0 ?>;
         }
 
         async function loadDgi() {

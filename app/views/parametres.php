@@ -643,6 +643,69 @@
             </div>
           </div>
         <?php endif; /* super_admin */ ?>
+
+        <!-- ── Source du taux de change (super_admin only) ───────────
+             Le super_admin decide si le POS utilise le taux officiel de la
+             DGI ou un taux qu'il fixe pour TOUTE l'enseigne (global).
+
+             ⚠️ En mode « super_admin », le taux n'est PAS officiel : il
+                n'est donc PAS affiché sur les factures (ni ligne « TAUX DU
+                JOUR », ni ligne « Equivalent en USD »). Les MONTANTS en
+                francs ne changent jamais : seul l'équivalent USD et le
+                taux transmis à la DGI sont concernés.
+             -->
+        <?php if (($_SESSION['role'] ?? '') === 'super_admin'): ?>
+          <div class="card" style="padding: 1.5rem; margin-top: 1.5rem;">
+            <div class="card-header" style="margin-bottom: 1rem; padding: 0;">
+              <h3>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 8px; vertical-align: middle;">
+                  <circle cx="12" cy="12" r="10"></circle>
+                  <line x1="12" y1="6" x2="12" y2="12"></line>
+                  <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                </svg>
+                Taux de change
+              </h3>
+              <p style="font-size: 0.85rem; color: var(--muted); margin-top: 0.25rem;">
+                Valeur de 1 USD en francs congolais, utilisée par la caisse, la calculatrice et les factures (global : valable dans tous les magasins).
+              </p>
+            </div>
+            <div class="settings-form-container" style="background: var(--background); border-radius: var(--radius); padding: 1.25rem;">
+              <div class="form-row">
+                <div class="form-group">
+                  <label style="font-size:.85rem;font-weight:600">Source du taux</label>
+                  <select id="taux-change-source">
+                    <option value="dgi" <?= ($tauxChangeSource ?? 'dgi') === 'dgi' ? 'selected' : '' ?>>Taux officiel de la DGI (du jour)</option>
+                    <option value="super_admin" <?= ($tauxChangeSource ?? '') === 'super_admin' ? 'selected' : '' ?>>Mon taux (fixé par le super_admin)</option>
+                  </select>
+                  <small style="display:block;font-size:.75rem;color:var(--muted);margin-top:.25rem">
+                    « Mon taux » s'applique à toutes les boutiques. Les factures n'affichent plus de taux ni d'équivalent en USD : un taux non officiel ne figure pas sur un document fiscal.
+                  </small>
+                </div>
+                <div class="form-group">
+                  <label style="font-size:.85rem;font-weight:600">1 USD = ? Fc</label>
+                  <input type="number" id="taux-change-rate" min="1000" max="10000" step="0.01"
+                    value="<?= htmlspecialchars((string)($tauxChangeRate ?? '')) ?>"
+                    placeholder="Ex : 2300">
+                  <small style="display:block;font-size:.75rem;color:var(--muted);margin-top:.25rem">
+                    Le taux du jour est publié par la DGI (2 251,25 Fc le 08/12/2026). Saisissez le vôtre ici : entre 1 000 et 10 000 Fc.
+                  </small>
+                </div>
+              </div>
+              <div style="display:flex; align-items:center; gap:1rem; margin-top:1rem;">
+                <button type="button" id="btn-save-taux-change" class="btn btn-primary"
+                  style="display:flex;align-items:center;justify-content:center;gap:8px;">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
+                    <polyline points="17 21 17 13 7 13 7 21"></polyline>
+                    <polyline points="7 3 7 8 15 8"></polyline>
+                  </svg>
+                  Enregistrer le taux
+                </button>
+                <span id="taux-change-save-status" style="font-size:.85rem;color:var(--muted);"></span>
+              </div>
+            </div>
+          </div>
+        <?php endif; /* super_admin */ ?>
       </div>
 
       <style>
@@ -1117,7 +1180,84 @@
 
           const fideliteBtn = document.getElementById('btn-save-fidelite');
           if (fideliteBtn) fideliteBtn.addEventListener('click', saveFideliteSettings);
+
+          const tauxBtn = document.getElementById('btn-save-taux-change');
+          if (tauxBtn) tauxBtn.addEventListener('click', saveTauxChangeSettings);
         });
+
+        /**
+         * Enregistre la source du taux de change.
+         *
+         * ⚠️ RÉSERVÉ AU SUPER_ADMIN : c'est une décision d'enseigne (le taux
+         *    vaut pour toutes les boutiques). L'API refuse aussi l'écriture
+         *    à un simple admin (403) : l'UI n'est pas la seule porte.
+         */
+        async function saveTauxChangeSettings() {
+          const btn = document.getElementById('btn-save-taux-change');
+          const status = document.getElementById('taux-change-save-status');
+
+          const payload = {
+            source: document.getElementById('taux-change-source')?.value || 'dgi',
+            rate: document.getElementById('taux-change-rate')?.value || ''
+          };
+
+          // Contrôles côté client (le serveur revalide tout de toute façon).
+          if (payload.source === 'super_admin') {
+            const rate = parseFloat(payload.rate);
+            if (!rate || rate < 1000 || rate > 10000) {
+              if (status) {
+                status.textContent = '✗ Le taux doit être compris entre 1 000 et 10 000 Fc';
+                status.style.color = '#DC2626';
+              }
+              return;
+            }
+            payload.rate = rate;
+          }
+
+          if (btn) btn.disabled = true;
+          if (status) {
+            status.textContent = 'Enregistrement...';
+            status.style.color = 'var(--muted)';
+          }
+
+          try {
+            const res = await fetch(APP_URL + '/api/taux-change', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify(payload)
+            });
+            const data = await res.json();
+
+            if (data.success) {
+              if (status) {
+                status.textContent = '✓ Enregistré';
+                status.style.color = '#16A34A';
+              }
+              // ⚠️ Les postes gardent le taux en cache 30 min : on
+              //    recharge la page pour que l'agent prenne la
+              //    nouvelle valeur immédiatement.
+              setTimeout(() => window.location.reload(), 900);
+            } else {
+              if (status) {
+                status.textContent = '✗ ' + (data.message || data.error || 'Erreur');
+                status.style.color = '#DC2626';
+              }
+            }
+          } catch (e) {
+            console.error('Erreur sauvegarde taux de change:', e);
+            if (status) {
+              status.textContent = '✗ Erreur réseau';
+              status.style.color = '#DC2626';
+            }
+          } finally {
+            if (btn) btn.disabled = false;
+            setTimeout(() => {
+              if (status) status.textContent = '';
+            }, 2500);
+          }
+        }
 
         /**
          * Enregistre les paramètres du programme de fidélité.

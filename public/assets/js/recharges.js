@@ -354,6 +354,12 @@ class BillPayment {
                 total: total * rechargeSign,
                 type_facture: rechargeTypeFacture,
                 providerService: service,
+                // ⚠️ Numéro de facture RÉSERVÉ par le serveur pour CE cycle
+                // de recharge. Il DOIT être transmis : sans lui, le serveur
+                // réserve un autre numéro et la clé DGI diverge du numéro
+                // imprimé. C'est le flux 'recharges' : il ne vole pas le
+                // numéro de la caisse (les flux ont des caches séparés).
+                numero_facture: this.currentInvoiceNum,
                 // ISF réellement utilisé pour l'enregistrement DGI : c'est la
                 // clé de recherche de la facture, il doit être figé tel quel.
                 store_isf: STORE_INFO.isf || '',
@@ -401,6 +407,11 @@ class BillPayment {
                 type_facture: ventePayload.type_facture
             }, dgiResponse);
 
+            // ⚠️ Le cycle de recharge est terminé : on efface le numéro
+            //    courant. Il reste CONSOMMÉ côté serveur (il a été réservé,
+            //    pas rendu).
+            this.currentInvoiceNum = null;
+
             // Sauvegarder le numéro de compteur et service avant reset
             const savedCompteur = document.getElementById('invoice-number')?.value;
             const savedService = this.currentProvider === 1 ? 'ELECTRICITE' : 'EAU';
@@ -433,18 +444,25 @@ class BillPayment {
             const service = this.currentProvider === 1 ? 'ELECTRICITE' : 'EAU';
             const sellerName = (typeof CURRENT_USER !== 'undefined' && CURRENT_USER.fullName) ? CURRENT_USER.fullName : STORE_INFO.name;
 
-            // Récupérer le numéro de facture (attribué par le serveur).
+            // ⚠️ RÉSERVATION DU NUMÉRO DÉFINITIF — c'est le SEUL moment où
+            //    la séquence est consommée.
+            //
+            //    Le numéro d'aperçu de la preview ne vaut rien : il n'est
+            //    pas réservé. On réserve donc ICI, juste avant l'appel à
+            //    OSAT. C'est ce qui évite les TROUS (une preview
+            //    abandonnée ne consomme rien) tout en garantissant que
+            //    deux caisses simultanées partent vers la DGI avec deux
+            //    clés DIFFÉRENTES.
+            //
             // ⚠️ Aucun numéro de secours : si /api/vente/next-invoice échoue,
             // on remonte une erreur et la vente est abandonnée.
-            let invoiceNum = this.currentInvoiceNum;
-            if (!invoiceNum) {
-                try {
-                    invoiceNum = await fetchNextInvoiceNumber();
-                    this.currentInvoiceNum = invoiceNum;
-                } catch (e) {
-                    console.error('[Recharges] Numéro de facture indisponible:', e);
-                    return { success: false, message: e.message };
-                }
+            let invoiceNum;
+            try {
+                invoiceNum = await fetchNextInvoiceNumber('recharges');
+                this.currentInvoiceNum = invoiceNum;
+            } catch (e) {
+                console.error('[Recharges] Numéro de facture indisponible:', e);
+                return { success: false, message: e.message };
             }
 
             // Infos client depuis le modal (pré-rempli)
@@ -1187,12 +1205,16 @@ class BillPayment {
 
     // Générer et afficher le preview (après confirmation client)
     async showPreviewFinal() {
-        // Récupérer le numéro de facture depuis la base de données.
-        // ⚠️ Pas de numéro de repli : sans numéro attribué par le serveur,
+        // Numéro d'APERÇU pour la preview — NON RÉSERVÉ.
+        // ⚠️ Il ne consomme PAS la séquence : une preview abandonnée ne
+        //    laisse aucun trou. Le numéro définitif est réservé au moment
+        //    de la validation (cf. validateWithDGI).
+        //
+        // ⚠️ Pas de numéro de repli : sans numéro préparé par le serveur,
         // le preview n'est pas affiché et l'utilisateur est prévenu.
         let invoiceNum;
         try {
-            invoiceNum = await fetchNextInvoiceNumber();
+            invoiceNum = await fetchInvoicePreview('recharges');
             this.currentInvoiceNum = invoiceNum;
         } catch (e) {
             console.error('[Recharges] Numéro de facture indisponible:', e);
@@ -1726,16 +1748,22 @@ class BillPayment {
 
         const amountInWords = this.numberToFrenchWords(total || 0);
 
-
-        return `
+        // ⚠️ Les lignes du taux ne s'affichent que si le taux est OFFICIEL
+        //    (source DGI). En mode super_admin, le taux n'est pas un taux de
+        //    la DGI : il ne figure pas sur un ticket de recharge.
+        const tauxVisible = (typeof tauxAfficheSurFacture === 'function') ? tauxAfficheSurFacture() : true;
+        const tauxHtml = tauxVisible ? `
             <div class="receipt-total-row" style="font-size: 11px; color: #555">
                 <span>TAUX DU JOUR :</span>
                 <span>${USD_RATE} Fc/USD</span>
             </div>
             <div class="receipt-total-row" style="font-size: 11px; color: #555">
-                <span>Equivalent en USD :</span>   
-                <span> ${(total / USD_RATE).toFixed(2)}$ </span>
-            </div>
+                <span>Equivalent en USD :</span>
+                <span> ${USD_RATE > 0 ? (total / USD_RATE).toFixed(2) : '-'}$ </span>
+            </div>` : '';
+
+        return `
+            ${tauxHtml}
             ${paymentsHtml}
             <div class="receipt-total-row" style="font-size: 11px; color: #555;">
                 <span>Qté:</span>

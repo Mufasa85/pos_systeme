@@ -10,6 +10,15 @@ $localQrData  = $sale['qrCode'] ?? '';
 // dans le rendu de repli local (utilisé uniquement si l'API DGI est
 // indisponible), comme pour la version enrichie côté /historique.
 $isHomologueeLocal = !empty($storeInfo['homologation']);
+
+// ── Taux de change ──────────────────────────────────────────────
+// ⚠️ Page PUBLIQUE : l'etat du taux est resolu COTE SERVEUR
+//    (cf. InvoiceController::tauxChange) et passe ici. En mode
+//    super_admin, `show_on_invoice` vaut false : les lignes
+//    « TAUX DU JOUR » et « Equivalent en USD » ne doivent pas figurer
+//    sur un document de facturation (le taux n'est pas officiel).
+$tauxChangeRate = (float)($tauxChange['rate'] ?? 0);
+$tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
 ?>
 
 <!-- Actions bar - will be hidden during print -->
@@ -621,7 +630,9 @@ $isHomologueeLocal = !empty($storeInfo['homologation']);
             } catch (e) {}
             var totalTTC = parseFloat(info.total || 0);
             var tva = parseFloat(info.vtotal || 0);
-            var usdRate = (typeof window.USD_RATE !== 'undefined' && window.USD_RATE > 0) ? window.USD_RATE : 0;
+            // ⚠️ Le taux vient de l'etat resolu COTE SERVEUR (pas d'un
+            //    appel `/api/taux-change` : cette page est publique).
+            var usdRate = <?= $tauxChangeRate > 0 ? $tauxChangeRate : 0 ?>;
             var invNum = info.invoice_number || invoiceNumber;
 
             var html = '';
@@ -708,8 +719,13 @@ $isHomologueeLocal = !empty($storeInfo['homologation']);
             if (info.remise != null && parseFloat(info.remise) !== 0) {
                 html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Remise :</span><span>' + parseFloat(info.remise).toFixed(2) + ' Fc</span></div>';
             }
-            html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span></div>';
-            html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Equivalent en USD :</span><span>' + (usdRate ? (totalTTC < 0 ? -totalTTC / usdRate : totalTTC / usdRate).toFixed(2) + ' $' : '-') + '</span></div>';
+            // ⚠️ Les lignes du taux ne s'affichent que si le taux est
+            //    OFFICIEL (source DGI). En mode super_admin, le taux n'est
+            //    pas un taux de la DGI : il ne figure pas sur un duplicata.
+            if (<?= $tauxAffiche ? 'true' : 'false' ?>) {
+                html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span></div>';
+                html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Equivalent en USD :</span><span>' + (usdRate ? (totalTTC < 0 ? -totalTTC / usdRate : totalTTC / usdRate).toFixed(2) + ' $' : '-') + '</span></div>';
+            }
             // Bloc paiement (support multi-paiements depuis payment_type JSON)
             if (info.payment_type) {
                 var paymentList = [];
@@ -801,16 +817,10 @@ $isHomologueeLocal = !empty($storeInfo['homologation']);
 
         // ==================== Currency ====================
         async function loadCurrencyRate() {
-            try {
-                var res = await fetch((window.APP_URL || '') + '/api/currency');
-                var data = await res.json();
-                if (data && data.success && data.data) {
-                    var rate = (Array.isArray(data.data) ? data.data[0] : data.data).rate;
-                    if (rate && rate > 1) {
-                        window.USD_RATE = rate;
-                    }
-                }
-            } catch (e) {}
+            // ⚠️ Cette page est PUBLIQUE : `/api/taux-change` exige une
+            //    session (401). Le taux a donc deja ete resolu COTE SERVEUR
+            //    et injecte dans la page. On ne fait plus d'appel reseau ici.
+            window.USD_RATE = <?= $tauxChangeRate > 0 ? $tauxChangeRate : 0 ?>;
         }
 
         // ==================== Main : fetch DGI ====================

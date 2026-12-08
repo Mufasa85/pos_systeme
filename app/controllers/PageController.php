@@ -1697,6 +1697,15 @@ class PageController extends Controller
         }
         // Paramètres du programme de fidélité (globaux : société).
         $data['fideliteParams'] = (new \App\Models\Fidelite())->getParametres();
+
+        // Source du taux de change (globale : super_admin pour l'enseigne).
+        // On lit la CONFIGURATION (source + taux saisi), pas le taux effectif :
+        // la page doit afficher ce qui est paramétré, même si le taux
+        // officiel du jour est momentanément indisponible.
+        $tauxConfig = (new \App\Services\TauxChangeService())->loadConfig();
+        $data['tauxChangeSource'] = $tauxConfig[0];
+        $data['tauxChangeRate'] = $tauxConfig[1];
+
         $this->render('parametres', $data);
     }
 

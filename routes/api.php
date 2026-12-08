@@ -35,6 +35,7 @@ use App\Controllers\ServiceTypeController;
 use App\Controllers\SettingsController;
 use App\Controllers\ShopController;
 use App\Controllers\TaxController;
+use App\Controllers\TauxChangeController;
 use App\Controllers\UserController;
 use App\Core\Router;
 use App\Models\CompanyInfo;
@@ -225,6 +226,11 @@ Router::post('/api/delete/category', [CategoryController::class, 'delete'], 'cat
 Router::post('/api/delete/vente', [SaleController::class, 'delete']);
 Router::post('/api/vente', [SaleController::class, 'create']);
 Router::get('/api/vente/[i:id]/details', [SaleController::class, 'details']);
+// Numéro d'APERÇU (non réservé) : sert à afficher un numéro dans la
+// preview AVANT validation, sans consommer la séquence (donc sans créer
+// de trou quand le caissier abandonne). Le numéro définitif est réservé
+// par /api/vente/next-invoice, au moment de la validation.
+Router::get('/api/vente/invoice-preview', [SaleController::class, 'invoicePreview']);
 Router::get('/api/vente/next-invoice', [SaleController::class, 'nextInvoice']);
 Router::get('/api/ventes/archives', [SaleController::class, 'archives']);
 Router::get('/api/cloture', [SaleController::class, 'cloture']);
@@ -399,6 +405,20 @@ Router::post('/api/fidelite/carte/[i:id]', [FideliteController::class, 'attribue
 // Configuration du programme : reservee aux administrateurs, comme les
 // autres parametres du POS (`/api/settings`).
 Router::post('/api/fidelite/parametres', [FideliteController::class, 'updateParametres'], 'parametres');
+
+// ── Source du taux de change ─────────────────────────────────────
+//
+// Le super_admin decide si le POS utilise le taux officiel de la DGI ou un
+// taux qu'il fixe pour toute l'enseigne.
+//
+// LECTURE : toute session authentifiee (le caissier doit connaitre le taux
+// qu'il manipule) → hors politique de page, comme `/api/currency`.
+//
+// ECRITURE : reservee au super_admin (le controleur verifie le role). La
+// politique de page `parametres` est ajoutee en PLUS de la garde du
+// controleur : un `admin` ne change pas le taux de l'enseigne.
+Router::get('/api/taux-change', [TauxChangeController::class, 'index']);
+Router::post('/api/taux-change', [TauxChangeController::class, 'update'], 'parametres');
 
 Router::get('/api/settings', [SettingsController::class, 'index'], 'parametres');
 Router::post('/api/settings', [SettingsController::class, 'update'], 'parametres');
@@ -617,6 +637,43 @@ Router::post('/api/dgi', function () {
     // falsifié par le client, puis injecté/écrasé dans la requête envoyée
     // à la DGI.
     $input['store_homologation'] = (bool)($emitter['homologation'] ?? false);
+
+    // ── Taux de change : c'est le SERVEUR qui décide ─────────────
+    //
+    // ⚠️ Le navigateur envoie `rate`, mais il ne peut pas décider : c'est
+    //    une donnée fiscale. Le taux effectif est resolu ici, cote serveur,
+    //    selon la source configuree par le super_admin :
+    //      - `super_admin` : le taux fixe par le super_admin. Le flag
+    //        `rate_changed` PREVIENT l'API distante que le taux transmis
+    //        n'est pas le taux officiel du jour.
+    //      - `dgi` : le taux officiel du jour. Si l'API OSAT est
+    //        injoignable ET que le cache de session est vide, on CONSERVE
+    //        la valeur envoyee par le navigateur (elle vient de la meme
+    //        source) : le comportement d'aujourd'hui est preserve.
+    //
+    // Le taux ne modifie AUCUN montant : le TTC facturé reste celui que
+    // la DGI renvoie (cf. DgiAmountsService).
+    $tauxService = new \App\Services\TauxChangeService();
+    $config = $tauxService->loadConfig();
+    $houseRate = isset($config[1]) && $config[1] !== null && $config[1] !== ''
+        ? (float) $config[1]
+        : null;
+
+    if ($config[0] === \App\Services\TauxChangeService::SOURCE_SUPER_ADMIN
+        && $tauxService->isRateUsable($houseRate)
+    ) {
+        $input['rate'] = round((float) $houseRate, 2);
+        $input['rate_changed'] = true;
+    } else {
+        // Mode officiel : on tente de remplacer la valeur du navigateur par
+        // le taux officiel, SANS appel reseau (cache de session uniquement :
+        // la page a deja appele `/api/taux-change`, qui a rechauffe le cache).
+        unset($input['rate_changed']);
+        $official = (new \App\Services\OfficialCurrencyService())->getCachedRate();
+        if ($official !== null && $official['rate'] > 0) {
+            $input['rate'] = round((float) $official['rate'], 2);
+        }
+    }
 
     // Forward vers le serveur DGI
     $dgiUrl = 'https://osat-energie.com/dgi/';

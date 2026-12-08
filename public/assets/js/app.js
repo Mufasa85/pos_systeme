@@ -70,6 +70,29 @@ function getProviderServiceLabel(code) {
 let USD_RATE = 0; // Valeur par défaut
 let ren = {}
 
+// ── Source du taux de change ─────────────────────────────────────
+//
+// Le super_admin decide si le POS utilise le taux officiel de la DGI ou un
+// taux qu'il fixe pour toute l'enseigne (cf. TauxChangeService).
+//
+// `window.TAUX_CHANGE` porte l'ETAT EFFECTIF :
+//   { rate, source, show_on_invoice, rate_changed, date, label }
+//
+// `show_on_invoice` = false => le taux n'est PAS officiel : les lignes
+// « TAUX DU JOUR » et « Equivalent en USD » sont MASQUEES sur les documents
+// (un taux house n'a rien a faire sur une facture).
+//
+// ⚠️ Ce bloc remplace l'appel direct a `/api/currency` : la source du taux
+//    est une decision du super_admin, elle ne se devine pas.
+let TAUX_CHANGE = {
+    rate: 0,
+    source: 'dgi',
+    show_on_invoice: true,
+    rate_changed: false,
+    date: null,
+    label: 'taux DGI du jour'
+};
+
 // Cache du taux de change: on ne refetch que si le cache a plus de 30 min
 const CURRENCY_CACHE_KEY = 'currency_rate_cache';
 const CURRENCY_CACHE_TTL = 30 * 60 * 1000; // 30 minutes
@@ -81,27 +104,60 @@ function getCachedCurrencyRate() {
         const cached = JSON.parse(raw);
         if (!cached || !cached.rate || !cached.timestamp) return null;
         if (Date.now() - cached.timestamp > CURRENCY_CACHE_TTL) return null;
-        return cached.rate;
+        // ⚠️ On renvoie l'ETAT COMPLET (taux + source + masquage), pas
+        //    seulement la valeur : le cache doit savoir si le taux doit
+        //    figurer sur les documents.
+        return cached;
     } catch (e) {
         return null;
     }
 }
 
-function setCachedCurrencyRate(rate) {
+function setCachedCurrencyRate(rate, source, extra) {
     try {
-        localStorage.setItem(CURRENCY_CACHE_KEY, JSON.stringify({ rate, timestamp: Date.now() }));
+        // ⚠️ La SOURCE fait partie du cache : un basculement
+        //    super_admin <-> dgi doit etre visible tout de suite, pas dans
+        //    30 minutes. Sans elle, on garde un taux d'une source périmée.
+        localStorage.setItem(CURRENCY_CACHE_KEY, JSON.stringify({
+            rate: rate,
+            source: source || 'dgi',
+            show_on_invoice: (extra && extra.show_on_invoice !== undefined)
+                ? extra.show_on_invoice !== false
+                : true,
+            rate_changed: !!(extra && extra.rate_changed),
+            date: (extra && extra.date) || null,
+            timestamp: Date.now()
+        }));
     } catch (e) {
         // ignore
     }
+}
+
+/**
+ * Le taux de change EFFECTIF, tel que les ecrans doivent l'afficher.
+ *
+ * - `show_on_invoice` : faut-il afficher le taux sur les documents ?
+ * - `source`         : 'dgi' ou 'super_admin'
+ */
+function tauxAfficheSurFacture() {
+    return TAUX_CHANGE.show_on_invoice !== false;
 }
 
 // Charger le taux de change depuis l'API (utilise le cache si valide, sauf si force=true)
 async function loadCurrencyRate(force = false) {
     // Si un taux valide est en cache, on l'utilise sans refaire de requête
     if (!force) {
-        const cachedRate = getCachedCurrencyRate();
-        if (cachedRate) {
-            USD_RATE = cachedRate;
+        const cached = getCachedCurrencyRate();
+        if (cached) {
+            USD_RATE = cached.rate;
+            TAUX_CHANGE = {
+                rate: cached.rate,
+                source: cached.source || 'dgi',
+                show_on_invoice: cached.show_on_invoice !== false,
+                rate_changed: cached.rate_changed === true,
+                date: cached.date || null,
+                label: cached.source === 'super_admin' ? 'taux super_admin' : 'taux DGI du jour'
+            };
             if (typeof updateCartUSDDisplay === 'function') {
                 updateCartUSDDisplay();
             }
@@ -119,17 +175,28 @@ async function loadCurrencyRate(force = false) {
     }
 
     try {
-        const res = await fetch(APP_URL + '/api/currency');
+        // ⚠️ `/api/taux-change` et non `/api/currency` : c'est le SERVEUR
+        //    qui sait quelle source le super_admin a choisie (taux officiel
+        //    DGI ou taux house). L'API renvoie le taux EFFECTIF et son
+        //    origine. `/api/currency` reste le proxy brut de l'API OSAT.
+        const res = await fetch(APP_URL + '/api/taux-change', { credentials: 'same-origin' });
         const data = await res.json();
 
-        if (data.success && data.data) {
-            // Chercher le taux dans la réponse
-            let rate = data.data[0].rate;
-
-            if (rate && rate > 1) {
-                USD_RATE = rate;
-                setCachedCurrencyRate(rate);
-            }
+        if (data.success && data.rate > 0) {
+            USD_RATE = data.rate;
+            TAUX_CHANGE = {
+                rate: data.rate,
+                source: data.source || 'dgi',
+                show_on_invoice: data.show_on_invoice !== false,
+                rate_changed: data.rate_changed === true,
+                date: data.date || null,
+                label: data.label || 'taux DGI du jour'
+            };
+            setCachedCurrencyRate(data.rate, TAUX_CHANGE.source, {
+                show_on_invoice: TAUX_CHANGE.show_on_invoice,
+                rate_changed: TAUX_CHANGE.rate_changed,
+                date: TAUX_CHANGE.date
+            });
         }
     } catch (e) {
         alert("Impossible de charger le taux, veillez verifier votre connexion internet")
@@ -175,19 +242,93 @@ const DGI_API_URL = APP_URL + '/api/dgi';
 // ---------------------------------------------------------------------------
 // NUMÉRO DE FACTURE — source de vérité unique
 // ---------------------------------------------------------------------------
-// Le numéro de facture est ATTRIBUÉ PAR LE SERVEUR (compteur `ventes`) via
-// GET /api/vente/next-invoice. Il ne doit JAMAIS être fabriqué côté client :
+// Le numéro de facture est attribué par le SERVEUR. Il ne doit JAMAIS être
+// fabriqué côté client :
 //   - un numéro bidon (`FAC-xxxxxx` aléatoire) ne correspond à aucun
 //     enregistrement en base ;
 //   - c'est la clé `invoice_number` que l'API OSAT mémorise : sans clé
 //     stable et valide, la facture devient introuvable côté DGI.
 //
+// ⚠️ DEUX ÉTAPES, DEUX ENDROITS (2026-12-08)
+// ---------------------------------------------------------------------------
+// 1. APERÇU — `GET /api/vente/invoice-preview`
+//    Sert à AFFICHER un numéro dans la preview, AVANT validation.
+//    ⚠️ Ce numéro n'est PAS réservé : il ne consomme pas la séquence.
+//    C'est ce qui supprime les TROUS : avant, la preview réservait un
+//    numéro définitif, et chaque preview abandonnée en laissait un
+//    (mesuré : 4 trous sur 65 numéros, soit 6,2 %, pour 61 factures).
+//
+// 2. RÉSERVATION — `GET /api/vente/next-invoice`
+//    Attribue le numéro DÉFINITIF, de façon ATOMIQUE (table
+//    `facture_sequences`). Appelé au moment de la VALIDATION, juste avant
+//    l'appel à la DGI — jamais avant, sinon le numéro serait consommé pour
+//    une vente qui n'a pas lieu.
+//
+// ⚠️ Pourquoi la réservation doit précéder l'appel DGI : la clé
+//    `invoice_number` est celle que l'OSAT mémorise. Deux caisses
+//    simultanées qui partiraient vers la DGI avec la MÊME clé créeraient
+//    deux factures introuvables. La réservation atomique les sérialise.
+//
+// ⚠️ Le numéro réservé DOIT être transmis à POST /api/vente
+//    (`numero_facture`) : sans lui, le serveur en réserve un autre et la
+//    clé DGI diverge du numéro imprimé.
+//
 // Donc : si l'API ne renvoie pas de numéro, on remonte une ERREUR explicite
 // et l'appelant abandonne l'opération (aucune vente n'est enregistrée).
-async function fetchNextInvoiceNumber() {
+
+/**
+ * Numéro d'APERÇU — affiché dans la preview, NON réservé.
+ *
+ * @param {string} flow 'caisse' | 'recharges' | 'hotel'
+ * @returns {Promise<string>} Le numéro indicatif
+ */
+async function fetchInvoicePreview(flow = 'caisse') {
     let res;
     try {
-        res = await fetch(APP_URL + '/api/vente/next-invoice');
+        res = await fetch(APP_URL + '/api/vente/invoice-preview?flow=' + encodeURIComponent(flow));
+    } catch (e) {
+        console.error('[Facture] Échec réseau /api/vente/invoice-preview:', e);
+        throw new Error('Impossible de contacter le serveur pour préparer la facture. Vérifiez la connexion puis réessayez.');
+    }
+
+    if (!res.ok) {
+        console.error('[Facture] /api/vente/invoice-preview → HTTP ' + res.status);
+        throw new Error('Le serveur n\'a pas pu préparer la facture (erreur ' + res.status + ').');
+    }
+
+    let data;
+    try {
+        data = await res.json();
+    } catch (e) {
+        console.error('[Facture] Réponse non-JSON de /api/vente/invoice-preview:', e);
+        throw new Error('Réponse invalide du serveur pour la facture.');
+    }
+
+    const invoiceNumber = data && data.invoice_number ? String(data.invoice_number).trim() : '';
+    if (!invoiceNumber) {
+        console.error('[Facture] /api/vente/invoice-preview n\'a renvoyé aucun numéro :', data);
+        throw new Error('Aucun numéro de facture disponible. Réessayez dans un instant.');
+    }
+
+    // ⚠️ Ce numéro n'est PAS réservé : il ne doit jamais être transmis à
+    //    l'autorité ni enregistré en base. Il est remplacé par le numéro
+    //    définitif au moment de la validation.
+
+    return invoiceNumber;
+}
+
+/**
+ * RÉSERVE un numéro de facture définitif (atomique).
+ *
+ * À appeler AU MOMENT DE LA VALIDATION, juste avant l'appel à la DGI.
+ *
+ * @param {string} flow 'caisse' | 'recharges' | 'hotel'
+ * @returns {Promise<string>} Le numéro réservé
+ */
+async function fetchNextInvoiceNumber(flow = 'caisse') {
+    let res;
+    try {
+        res = await fetch(APP_URL + '/api/vente/next-invoice?flow=' + encodeURIComponent(flow));
     } catch (e) {
         console.error('[Facture] Échec réseau /api/vente/next-invoice:', e);
         throw new Error('Impossible de contacter le serveur pour obtenir le numéro de facture. Vérifiez la connexion puis réessayez.');
@@ -1647,16 +1788,28 @@ const posCart = {
             // attente et la rejoue plus tard sous cette même clé. Sans clé
             // stable, la facture devient introuvable côté DGI.
             //
+            // ⚠️ RÉSERVATION DU NUMÉRO DÉFINITIF — c'est le SEUL moment où
+            //    la séquence est consommée.
+            //
+            //    Le numéro d'aperçu de la preview ne vaut rien : il n'est
+            //    pas réservé. On réserve donc ICI, au moment de la
+            //    validation, juste avant l'appel à OSAT. C'est ce qui :
+            //      - évite les TROUS (une preview abandonnée ne consomme
+            //        rien) ;
+            //      - garantit que deux caisses simultanées partent vers la
+            //        DGI avec deux clés DIFFÉRENTES (la réservation est
+            //        atomique) ;
+            //      - assure que la clé OSAT est celle qui sera imprimée
+            //        et enregistrée.
+            //
             // ⚠️ Aucun numéro de secours n'est fabriqué ici : si le serveur
-            // n'attribue pas de numéro, on remonte une erreur et la vente est
-            // abandonnée (jamais de facture fantôme côté DGI).
-            if (!this.currentInvoiceNum) {
-                try {
-                    this.currentInvoiceNum = await fetchNextInvoiceNumber();
-                } catch (e) {
-                    console.error('[DGI] Numéro de facture indisponible:', e);
-                    return { success: false, message: e.message };
-                }
+            //    n'attribue pas de numéro, on remonte une erreur et la vente
+            //    est abandonnée (jamais de facture fantôme côté DGI).
+            try {
+                this.currentInvoiceNum = await fetchNextInvoiceNumber('caisse');
+            } catch (e) {
+                console.error('[DGI] Numéro de facture indisponible:', e);
+                return { success: false, message: e.message };
             }
 
             // Obtenir le nom du vendeur
@@ -2143,15 +2296,23 @@ const posCart = {
 
         const amountInWords = this.numberToFrenchWords(totalTTC * sign);
 
-        return `
+        // ⚠️ Les deux lignes du taux ne s'affichent que si le taux est
+        //    OFFICIEL (source DGI). En mode super_admin, le taux n'est pas
+        //    un taux de la DGI : il ne figure pas sur une facture.
+        //    (Les MONTANTS en francs ne sont pas concernes : ils viennent
+        //    de la DGI, cf. DgiAmountsService.)
+        const tauxHtml = tauxAfficheSurFacture() ? `
             <div class="receipt-total-row" style="font-size: 11px; color: #555">
                 <span>TAUX DU JOUR :</span>
                 <span>${USD_RATE} Fc/USD</span>
             </div>
             <div class="receipt-total-row" style="font-size: 11px; color: #555">
-                <span>Equivalent en USD :</span>   
-                <span> ${(this.currentTotals.total / USD_RATE).toFixed(2)}$ </span>
-            </div>
+                <span>Equivalent en USD :</span>
+                <span> ${USD_RATE > 0 ? (this.currentTotals.total / USD_RATE).toFixed(2) : '-'}$ </span>
+            </div>` : '';
+
+        return `
+            ${tauxHtml}
             ${paymentsHtml}
             <div class="receipt-total-row" style="font-size: 11px; color: #555;">
                 <span>Nombre d'article(s):</span>
@@ -2186,11 +2347,16 @@ const posCart = {
             return;
         }
 
-        // Récupérer le numéro de facture depuis la base de données.
-        // ⚠️ Pas de numéro de repli : sans numéro attribué par le serveur,
-        // on interrompt l'opération et on previent l'utilisateur.
+        // Numéro d'APERÇU pour la preview — NON RÉSERVÉ.
+        // ⚠️ Il ne consomme PAS la séquence : si le caissier ferme la
+        //    preview sans valider, aucun trou n'est laissé dans la
+        //    numérotation. Le numéro définitif est réservé au moment de
+        //    la VALIDATION (cf. validateWithDGI).
+        //
+        // ⚠️ Pas de numéro de repli : sans numéro préparé par le serveur,
+        //    on interrompt l'opération et on previent l'utilisateur.
         try {
-            this.currentInvoiceNum = await fetchNextInvoiceNumber();
+            this.currentInvoiceNum = await fetchInvoicePreview('caisse');
         } catch (e) {
             console.error('[Caisse] Numéro de facture indisponible:', e);
             showInvoiceNumberError(e.message);
@@ -2346,11 +2512,15 @@ const posCart = {
     async showPaymentModal() {
         if (this.items.length === 0) return;
 
-        // Récupérer le numéro de facture depuis la base de données.
+        // Numéro d'APERÇU pour le modal de paiement — NON RÉSERVÉ.
+        // ⚠️ Le modal de paiement précède la validation : on n'y réserve
+        //    donc aucun numéro définitif (sinon un abandon laisserait un
+        //    trou). Le numéro définitif est réservé par `validateWithDGI`.
+        //
         // ⚠️ Pas de numéro de repli : le modal n'est ouvert que si le serveur
-        // a attribué un numéro, sinon on interrompt et on previent l'utilisateur.
+        // a préparé un numéro, sinon on interrompt et on previent l'utilisateur.
         try {
-            this.currentInvoiceNum = await fetchNextInvoiceNumber();
+            this.currentInvoiceNum = await fetchInvoicePreview('caisse');
         } catch (e) {
             console.error('[Caisse] Numéro de facture indisponible:', e);
             showInvoiceNumberError(e.message);
@@ -2536,6 +2706,13 @@ const posCart = {
                     tva: this.currentTotals.tva * saveSign,
                     total: this.currentTotals.total * saveSign,
                     type_facture: saveTypeFacture,
+                    // ⚠️ Numéro de facture RÉSERVÉ par le serveur pour CE
+                    // cycle de vente. Il DOIT être transmis : sans lui, le
+                    // serveur réserve un autre numéro et la clé DGI
+                    // (`dgi_invoice_number`) diverge du numéro imprimé.
+                    // C'est ce qui garantissait l'identité
+                    // base = DGI = ticket.
+                    numero_facture: this.currentInvoiceNum,
                     // Traçabilité : si ce panier vient d'un brouillon restauré,
                     // on le signale au backend. Le brouillon sera alors marqué
                     // « converti ». ⚠️ Purement informatif : aucune règle de
@@ -2821,6 +2998,12 @@ const posCart = {
             //
             // Le caissier garde ainsi son filtre, sa recherche et sa page.
             this.clearCart();
+
+            // ⚠️ Le cycle de vente est terminé : on efface le numéro courant.
+            //    Il reste CONSOMMÉ côté serveur (il a été réservé, pas
+            //    rendu) — la prochaine vente en réservera un autre.
+            this.currentInvoiceNum = null;
+
             if (Array.isArray(saleData.produits_modifies) && saleData.produits_modifies.length > 0) {
                 this.refreshStockInMemory(saleData.produits_modifies);
             } else {
@@ -3669,12 +3852,19 @@ function renderServiceBillContent(data, sale) {
     if (info.remise != null && parseFloat(info.remise) !== 0) {
         html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Remise :</span><span>' + parseFloat(info.remise).toFixed(2) + ' Fc</span></div>';
     }
-    html += '<div class="receipt-total-row">'
-        + '<span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span>'
-        + '</div>';
-    html += '<div class="receipt-total-row">'
-        + '<span>Equivalent en USD :</span><span>' + (usdRate ? (total < 0 ? -total / usdRate : total / usdRate).toFixed(2) + ' $' : '-') + '</span>'
-        + '</div>';
+    // ⚠️ Les lignes du taux ne s'affichent que si le taux est OFFICIEL
+    //    (source DGI). En mode super_admin, le taux n'est pas un taux de
+    //    la DGI : il ne figure pas sur un duplicata.
+    //    Rappel : le taux affiché est celui du MOMENT (le duplicata est
+    //    relu auprès de la DGI au moment de l'impression).
+    if (typeof tauxAfficheSurFacture === 'function' ? tauxAfficheSurFacture() : true) {
+        html += '<div class="receipt-total-row">'
+            + '<span>TAUX DU JOUR :</span><span>' + (usdRate || '-') + ' Fc/USD</span>'
+            + '</div>';
+        html += '<div class="receipt-total-row">'
+            + '<span>Equivalent en USD :</span><span>' + (usdRate ? (total < 0 ? -total / usdRate : total / usdRate).toFixed(2) + ' $' : '-') + '</span>'
+            + '</div>';
+    }
     // Bloc paiement (support multi-paiements depuis payment_type JSON)
     if (info.payment_type) {
         let paymentList = [];

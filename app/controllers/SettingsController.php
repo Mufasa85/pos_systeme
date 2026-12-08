@@ -26,6 +26,18 @@ class SettingsController extends Controller
         'fidelite_plafond_pct',
         'fidelite_expire_mois',
         'fidelite_active',
+        // ── Source du taux de change ────────────────────────────────
+        // Le super_admin decide du taux pour TOUTE l'enseigne : ces deux
+        // cles sont donc globales (shop_id IS NULL). Sans cette exclusion,
+        // un `admin` pourrait ecrire une ligne PAR BOUTIQUE, qui masquerait
+        // la valeur globale (cf. `Settings::get($key, $shopId)` qui lit
+        // d'abord la ligne de boutique) : chaque magasin aurait alors son
+        // propre taux.
+        //
+        // La seule porte d'ecriture est `TauxChangeController::update()`,
+        // qui force `shop_id = NULL` et reserve l'ecriture au super_admin.
+        'taux_change_source',
+        'taux_change_super_admin',
     ];
 
     private $settingsModel;

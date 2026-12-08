@@ -886,7 +886,11 @@
     //     + '<span>' + fmtFc(dgiTotal) + '</span>'
     //     + '</div>';
     // }
-    if (usdRate) {
+    // ⚠️ Les lignes du taux ne s'affichent que si le taux est OFFICIEL
+    //    (source DGI). En mode super_admin, le taux n'est pas un taux de
+    //    la DGI : il ne figure pas sur une facture.
+    var tauxVisible = (typeof tauxAfficheSurFacture === 'function') ? tauxAfficheSurFacture() : true;
+    if (usdRate && tauxVisible) {
       html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>TAUX DU JOUR :</span><span>' + usdRate + ' Fc/USD</span></div>';
       html += '<div class="receipt-total-row" style="font-size:11px; color:#555;"><span>Equivalent en USD :</span><span>' + (total / usdRate).toFixed(2) + ' $</span></div>';
     }
@@ -1452,7 +1456,11 @@
     // affichée et l'utilisateur est prévenu (aucune facture fantôme).
     var previewInvoiceNum;
     try {
-      previewInvoiceNum = await fetchNextInvoiceNumber();
+      // ⚠️ Numéro d'APERÇU — NON RÉSERVÉ. Il ne consomme pas la séquence :
+      //    une preview abandonnée ne laisse donc aucun trou dans la
+      //    numérotation. Le numéro définitif est réservé au moment de
+      //    l'émission (cf. processEmission).
+      previewInvoiceNum = await fetchInvoicePreview('hotel');
     } catch (e) {
       console.error('[hotel-ft] Numéro de facture indisponible:', e);
       if (typeof hideLoading === 'function') hideLoading();
@@ -1562,7 +1570,15 @@
     // l'émission (rien n'est envoyé à la DGI, aucune facture fantôme).
     var dgiInvoiceNum;
     try {
-      dgiInvoiceNum = await fetchNextInvoiceNumber();
+      // ⚠️ RÉSERVATION DU NUMÉRO DÉFINITIF — c'est le SEUL moment où la
+      //    séquence est consommée.
+      //
+      //    Le numéro d'aperçu de la preview ne vaut rien : il n'est pas
+      //    réservé. On réserve donc ICI, juste avant l'appel à OSAT. C'est
+      //    ce qui évite les TROUS (une preview abandonnée ne consomme
+      //    rien) tout en garantissant que deux réceptions simultanées
+      //    partent vers la DGI avec deux clés DIFFÉRENTES.
+      dgiInvoiceNum = await fetchNextInvoiceNumber('hotel');
     } catch (e) {
       console.error('[hotel-ft] Numéro de facture indisponible:', e);
       if (typeof hideLoading === 'function') hideLoading();
@@ -1946,9 +1962,12 @@
         // validation. Le serveur la stocke dans ventes.dgi_invoice_number
         // pour pouvoir retrouver la facture quand OSAT reviendra avec la
         // résolution (cas "update", store_homologation = 2).
-        // ⚠️ C'est la clé OBTENUE PAR LE FRONT (window.hotelDgiInvoiceNum),
-        // pas le numéro regénéré par le serveur : les deux peuvent diverger.
-        dgi_invoice_number: window.hotelDgiInvoiceNum || window.hotelPreviewInvoiceNum || null,
+        //
+        // ⚠️ C'est UNIQUEMENT la clé RÉSERVÉE (window.hotelDgiInvoiceNum).
+        // On NE replie PAS sur le numéro d'aperçu de la preview : celui-ci
+        // n'est PAS réservé et pourrait ne jamais être émis — l'autorité
+        // mémoriserait alors une clé fantôme.
+        dgi_invoice_number: window.hotelDgiInvoiceNum || null,
         // Drapeau OSAT : 1 = homologué, 2 = cas d'update (DGI indisponible
         // au moment de l'émission), 0 = non homologué. Permet au serveur de
         // classer la facture (pending / synced / not_applicable).
@@ -1957,6 +1976,14 @@
           : null,
       },
     };
+    // ⚠️ Numéro de facture RÉSERVÉ pour ce cycle : il DOIT être transmis.
+    // Sans lui, le serveur réserve un autre numéro et la clé DGI diverge
+    // du numéro imprimé et enregistré.
+    //
+    // ⚠️ UNIQUEMENT la clé RÉSERVÉE : le numéro d'aperçu de la preview
+    //    n'est pas réservé et ne doit jamais être enregistré.
+    payload.numero_facture = window.hotelDgiInvoiceNum || null;
+
     var r = await jsonFetch('/api/hotel/factures', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1965,6 +1992,13 @@
     if (!r.ok || !r.data || !r.data.success) {
       throw new Error((r.data && r.data.message) || ('Erreur ' + r.status));
     }
+
+    // ⚠️ Cycle de facturation terminé : on efface les numéros courants. Ils
+    //    restent CONSOMMÉS côté serveur (le définitif a été réservé, pas
+    //    rendu).
+    window.hotelDgiInvoiceNum = null;
+    window.hotelPreviewInvoiceNum = null;
+
     openReceiptModal(r.data, dgiResp);
   }
 

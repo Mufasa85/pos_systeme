@@ -32,7 +32,7 @@
 
     // État local
     var state = {
-        taux: null,      // { rate, date, timestamp }
+        taux: null,      // { rate, date, timestamp, source, label }
         unit: 'usd',     // unité du montant saisi
         ratePromise: null
     };
@@ -51,7 +51,7 @@
         if (el) el.textContent = text;
     }
 
-    // ── Taux DGI du jour ───────────────────────────────────────────────
+    // ── Taux effectif ────────────────────────────────────────────────
     function readCachedRate() {
         try {
             var raw = localStorage.getItem(RATE_CACHE_KEY);
@@ -59,6 +59,16 @@
             var cached = JSON.parse(raw);
             if (!cached || !cached.rate || !cached.timestamp) return null;
             if (Date.now() - cached.timestamp > RATE_CACHE_TTL) return null;
+            // ⚠️ Le cache porte la SOURCE du taux. Si le super_admin a
+            //    change de source depuis, le cache est perime : on le jette
+            //    plutot que d'appliquer un taux d'une autre source.
+            //    (Le taux officiel est identifie par sa date : il change
+            //    chaque jour. Un taux super_admin n'a pas de date.)
+            if (!cached.source || cached.source === 'dgi') {
+                if (!cached.date) return null;
+                // Le taux officiel du jour : on ne le garde pas plus de 6 h.
+                if (Date.now() - cached.timestamp > 6 * 60 * 60 * 1000) return null;
+            }
             return cached;
         } catch (e) {
             return null;
@@ -72,9 +82,16 @@
     }
 
     /**
-     * Taux DGI (1 USD = X Fc). Requête dédupliquée : deux appels concurrents
-     * partagent la même promesse, sinon la réponse la plus ancienne peut
-     * arriver après la plus récente et l'écraser.
+     * Taux EFFECTIF (1 USD = X Fc) : celui du super_admin s'il a choisi son
+     * propre taux, sinon le taux officiel de la DGI.
+     *
+     * ⚠️ On appelle `/api/taux-change` et non `/api/currency` : c'est le
+     *    SERVEUR qui sait quelle source le super_admin a choisie. L'API
+     *    renvoie le taux effectif, sa source et son libellé.
+     *
+     * Requête dédupliquée : deux appels concurrents partagent la même
+     * promesse, sinon la réponse la plus ancienne peut arriver après la
+     * plus récente et l'écraser.
      */
     function getDgiRate(force) {
         if (!force) {
@@ -87,19 +104,25 @@
             if (state.ratePromise) return state.ratePromise;
         }
 
-        state.ratePromise = fetch(APP_URL + '/api/currency', { credentials: 'same-origin' })
+        state.ratePromise = fetch(APP_URL + '/api/taux-change', { credentials: 'same-origin' })
             .then(function (res) { return res.json(); })
             .then(function (data) {
-                var row = (data && data.data && data.data[0]) ? data.data[0] : null;
-                var rate = row ? parseFloat(row.rate) : 0;
-                if (!rate || rate <= 1) throw new Error('Taux DGI indisponible');
-                var payload = { rate: rate, date: row.date || null, timestamp: Date.now() };
+                if (!data || !data.success) throw new Error('Taux indisponible');
+                var rate = parseFloat(data.rate) || 0;
+                if (!rate || rate <= 1) throw new Error('Taux indisponible');
+                var payload = {
+                    rate: rate,
+                    date: data.date || null,
+                    source: data.source || 'dgi',
+                    label: data.label || 'taux DGI du jour',
+                    timestamp: Date.now()
+                };
                 state.taux = payload;
                 writeCachedRate(payload);
                 return payload;
             })
             .catch(function (e) {
-                console.warn('[Calculatrice] Taux DGI indisponible:', e);
+                console.warn('[Calculatrice] Taux indisponible:', e);
                 return null;
             })
             .finally(function () { state.ratePromise = null; });
@@ -226,8 +249,10 @@
             if (rateLabel) {
                 rateLabel.textContent = payload
                     ? ('1 USD = ' + fmt(payload.rate) + ' Fc' +
-                       (payload.date ? '  ·  taux du ' + formatDate(payload.date) : '  ·  taux DGI du jour'))
-                    : 'Taux DGI indisponible — vérifiez la connexion internet.';
+                       (payload.source === 'super_admin'
+                           ? '  ·  taux super_admin'
+                           : (payload.date ? '  ·  taux du ' + formatDate(payload.date) : '  ·  taux DGI du jour')))
+                    : 'Taux indisponible — vérifiez la connexion internet.';
             }
 
             if (!payload) {
@@ -372,7 +397,7 @@
                     if (!payload || !payload.rate) {
                         getDgiRate(false).then(function (p) {
                             if (!p || !p.rate) {
-                                window.alert('Taux DGI indisponible : saisissez le montant en Fc.');
+                                window.alert('Taux indisponible : saisissez le montant en Fc.');
                                 return;
                             }
                             state.taux = p;
@@ -437,7 +462,7 @@
                 var rate = state.taux ? state.taux.rate : 0;
                 var amountFc = core.convert(amount, rate, state.unit).amountFc;
                 if (!(amountFc > 0)) {
-                    alert('Taux DGI indisponible : impossible de calculer le montant encaissé.');
+                    alert('Taux indisponible : impossible de calculer le montant encaissé.');
                     return;
                 }
 
