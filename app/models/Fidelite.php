@@ -357,6 +357,21 @@ class Fidelite
     /**
      * Ecrit un mouvement dans le ledger (append-only).
      *
+     * ⚠️ TRACABILITE : le CONTEXTE est FIGE dans le mouvement. Les colonnes
+     *    `vendeur_nom`, `vendeur_code` et `numero_facture` sont completees
+     *    ici, si elles sont absentes, a partir de l'utilisateur de la
+     *    session et de la vente concernee.
+     *
+     *    Pourquoi figer plutot que referencer ?
+     *      - `user_id` est en `ON DELETE SET NULL` : supprimer un vendeur
+     *        effacerait son nom de l'historique ;
+     *      - `vente_id` est en `ON DELETE SET NULL` : archiver une vente
+     *        (cf. `scripts/archive_data.php`, ventes de plus de 3 mois)
+     *        effacerait le numero de facture.
+     *
+     *    Le fige garantit que « quel vendeur a encaisse quels points pour
+     *    quel client » reste vrai meme apres ces deux evenements.
+     *
      * @param array $data
      *   - compte_id       int
      *   - client_id       int
@@ -374,12 +389,31 @@ class Fidelite
      */
     public function ajouterMouvement(array $data): int
     {
+        // ── Contexte fige ────────────────────────────────────────────
+        // On ne fige QUE ce qui manque : un appelant qui fournit deja
+        // un contexte (backfill, reprise) garde la main.
+        $vendeurNom = $data['vendeur_nom'] ?? null;
+        $vendeurCode = $data['vendeur_code'] ?? null;
+        $numeroFacture = $data['numero_facture'] ?? null;
+
+        if ($vendeurNom === null || $vendeurCode === null) {
+            $vendeur = $this->resoudreVendeur($data['user_id'] ?? null);
+            $vendeurNom = $vendeurNom ?? $vendeur['nom'];
+            $vendeurCode = $vendeurCode ?? $vendeur['code'];
+        }
+
+        if ($numeroFacture === null && !empty($data['vente_id'])) {
+            $numeroFacture = $this->resoudreNumeroFacture((int) $data['vente_id']);
+        }
+
         $this->db->execute(
             'INSERT INTO fidelite_mouvements
                 (compte_id, client_id, vente_id, type, points, solde_apres,
-                 valeur_unitaire_fc, valeur_fc, motif, user_id, shop_id)
+                 valeur_unitaire_fc, valeur_fc, motif, user_id, shop_id,
+                 vendeur_nom, vendeur_code, numero_facture)
              VALUES (:compte_id, :client_id, :vente_id, :type, :points, :solde_apres,
-                 :valeur_unitaire_fc, :valeur_fc, :motif, :user_id, :shop_id)',
+                 :valeur_unitaire_fc, :valeur_fc, :motif, :user_id, :shop_id,
+                 :vendeur_nom, :vendeur_code, :numero_facture)',
             [
                 ':compte_id'         => (int) ($data['compte_id'] ?? 0),
                 ':client_id'         => (int) ($data['client_id'] ?? 0),
@@ -392,6 +426,9 @@ class Fidelite
                 ':motif'             => $data['motif'] ?? null,
                 ':user_id'           => ($data['user_id'] ?? null) !== null ? (int) $data['user_id'] : null,
                 ':shop_id'           => ($data['shop_id'] ?? null) !== null ? (int) $data['shop_id'] : null,
+                ':vendeur_nom'       => $vendeurNom,
+                ':vendeur_code'      => $vendeurCode,
+                ':numero_facture'    => $numeroFacture,
             ]
         );
 
@@ -399,7 +436,84 @@ class Fidelite
     }
 
     /**
+     * Resout le contexte d'un vendeur : nom complet + code agent.
+     *
+     * ⚠️ On lit `utilisateurs` AU MOMENT de l'ecriture : c'est le moment
+     *    ou le nom est le bon. Si l'utilisateur a deja ete supprime, on
+     *    renvoie le libelle conventionnel du projet
+     *    (`User::DELETED_LABEL`) plutot que NULL : la trace reste lisible.
+     *
+     * @param int|null $userId
+     *
+     * @return array{nom:string|null, code:string|null}
+     */
+    private function resoudreVendeur($userId): array
+    {
+        $userId = (int) ($userId ?? 0);
+
+        if ($userId <= 0) {
+            // Pas de vendeur identifie (ajustement manuel, import) : on ne
+            // fige rien plutot que d'inventer un nom.
+            return ['nom' => null, 'code' => null];
+        }
+
+        $row = $this->db->fetch(
+            'SELECT nom_complet, nom_utilisateur, agent_code FROM utilisateurs WHERE id = ?',
+            [$userId]
+        );
+
+        if (!$row) {
+            return ['nom' => User::DELETED_LABEL, 'code' => null];
+        }
+
+        $nom = trim((string) ($row['nom_complet'] ?? ''));
+        if ($nom === '') {
+            $nom = User::DELETED_LABEL;
+        }
+
+        $code = trim((string) ($row['agent_code'] ?? ''));
+        if ($code === '') {
+            $code = (string) ($row['nom_utilisateur'] ?? '');
+        }
+
+        return [
+            'nom'  => $nom,
+            'code' => $code !== '' ? $code : null,
+        ];
+    }
+
+    /**
+     * Resout le numero de facture d'une vente.
+     *
+     * @param int $venteId
+     *
+     * @return string|null
+     */
+    private function resoudreNumeroFacture(int $venteId): ?string
+    {
+        if ($venteId <= 0) {
+            return null;
+        }
+
+        $row = $this->db->fetch(
+            'SELECT numero_facture FROM ventes WHERE id = ?',
+            [$venteId]
+        );
+
+        $numero = trim((string) ($row['numero_facture'] ?? ''));
+
+        return $numero !== '' ? $numero : null;
+    }
+
+    /**
      * Historique des mouvements d'un client (du plus recent au plus ancien).
+     *
+     * ⚠️ Le VENDEUR est joint (et pas seulement la boutique) : c'est la
+     *    trace demandee (« quel vendeur a encaisse ces points »). Le nom
+     *    fige `m.vendeur_nom` prime sur le nom courant `u.nom_complet` :
+     *    il survit a la suppression du vendeur (cf. migration
+     *    2026_12_09_fidelite_tracabilite.sql), alors que la FK `user_id`
+     *    est en `ON DELETE SET NULL`.
      *
      * @param int   $clientId
      * @param int   $limit
@@ -421,9 +535,17 @@ class Fidelite
         $params[] = (int) $limit;
         $params[] = (int) $offset;
 
-        $sql = "SELECT m.*, s.nom AS shop_nom
+        // ⚠️ Le nom fige d'abord, le nom courant en repli : pour les
+        //    mouvements AVANT la migration (colonne vide), on lit la table
+        //    `utilisateurs`.
+        $sql = "SELECT m.*, s.nom AS shop_nom,
+                       COALESCE(m.vendeur_nom, u.nom_complet, '" . User::DELETED_LABEL . "') AS vendeur_nom,
+                       COALESCE(m.vendeur_code, u.nom_utilisateur, '') AS vendeur_code,
+                       COALESCE(m.numero_facture, v.numero_facture, '') AS numero_facture
                 FROM fidelite_mouvements m
                 LEFT JOIN shops s ON m.shop_id = s.id
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                LEFT JOIN ventes v ON m.vente_id = v.id
                 $where
                 ORDER BY m.created_at DESC, m.id DESC
                 LIMIT ? OFFSET ?";
@@ -446,6 +568,237 @@ class Fidelite
         );
 
         return (int) ($row['c'] ?? 0);
+    }
+
+    /**
+     * Construit le WHERE commun aux requetes de tracabilite.
+     *
+     * ⚠️ Le filtre VENDEUR porte sur `vendeur_nom` (le nom FIGE) et non
+     *    sur `user_id` : il doit continuer a fonctionner apres la
+     *    suppression d'un vendeur (son `user_id` devient NULL, mais le nom
+     *    fige reste). Sinon, le rapport perdrait les mouvements d'un
+     *    vendeur parti.
+     *
+     * @param array $filtres [vendeur, boutique, du, au, type]
+     *
+     * @return array{0:string, 1:array}
+     */
+    private function whereTracabilite(array $filtres): array
+    {
+        $where = 'WHERE 1 = 1';
+        $params = [];
+
+        if (!empty($filtres['vendeur'])) {
+            $where .= ' AND m.vendeur_nom = ?';
+            $params[] = (string) $filtres['vendeur'];
+        }
+
+        if (!empty($filtres['boutique'])) {
+            $where .= ' AND m.shop_id = ?';
+            $params[] = (int) $filtres['boutique'];
+        }
+
+        if (!empty($filtres['du'])) {
+            $where .= ' AND DATE(m.created_at) >= ?';
+            $params[] = (string) $filtres['du'];
+        }
+
+        if (!empty($filtres['au'])) {
+            $where .= ' AND DATE(m.created_at) <= ?';
+            $params[] = (string) $filtres['au'];
+        }
+
+        if (!empty($filtres['type'])) {
+            $where .= ' AND m.type = ?';
+            $params[] = (string) $filtres['type'];
+        }
+
+        return [$where, $params];
+    }
+
+    /**
+     * Expression SQL du nom du vendeur, utilisee partout.
+     *
+     * ⚠️ Elle doit etre IDENTIQUE dans le SELECT et le GROUP BY : MySQL
+     *    en `only_full_group_by` refuse un GROUP BY sur un ALIAS qui
+     *    contient une expression (cf. le correctif applique ici).
+     */
+    private function exprVendeurNom(): string
+    {
+        return "COALESCE(m.vendeur_nom, u.nom_complet, '" . User::DELETED_LABEL . "')";
+    }
+
+    private function exprVendeurCode(): string
+    {
+        return "COALESCE(m.vendeur_code, u.nom_utilisateur, '')";
+    }
+
+    /**
+     * Colonnes communes aux vues de tracabilite.
+     *
+     * Le JOIN `utilisateurs` sert au REPLI : pour les mouvements anterieurs
+     * a la migration (colonnes figees vides), on lit le nom courant.
+     */
+    private function selectTracabilite(): string
+    {
+        return "SELECT m.id, m.type, m.points, m.solde_apres, m.valeur_fc,
+                       m.valeur_unitaire_fc, m.motif, m.created_at,
+                       m.compte_id, m.client_id, m.vente_id, m.user_id, m.shop_id,
+                       " . $this->exprVendeurNom() . " AS vendeur_nom,
+                       " . $this->exprVendeurCode() . " AS vendeur_code,
+                       COALESCE(m.numero_facture, v.numero_facture, '') AS numero_facture,
+                       s.nom AS shop_nom,
+                       c.nom_client, c.numero AS client_numero, c.code_client
+                FROM fidelite_mouvements m
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                LEFT JOIN ventes v ON m.vente_id = v.id
+                LEFT JOIN shops s ON m.shop_id = s.id
+                LEFT JOIN clients c ON m.client_id = c.id";
+    }
+
+    /**
+     * TRACABILITE : liste chronologique des mouvements.
+     *
+     * C'est la vue qui repond a « quel vendeur a encaisse quels points
+     * pour quel client ».
+     *
+     * @param array $filtres [vendeur, boutique, du, au, type]
+     * @param int   $limit
+     * @param int   $offset
+     *
+     * @return array
+     */
+    public function getTracabilite(array $filtres = [], int $limit = 200, int $offset = 0): array
+    {
+        [$where, $params] = $this->whereTracabilite($filtres);
+
+        $params[] = (int) $limit;
+        $params[] = (int) $offset;
+
+        $sql = $this->selectTracabilite()
+            . " $where
+               ORDER BY m.created_at DESC, m.id DESC
+               LIMIT ? OFFSET ?";
+
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /**
+     * TRACABILITE : nombre de mouvements correspondant aux filtres.
+     *
+     * @param array $filtres
+     *
+     * @return int
+     */
+    public function countTracabilite(array $filtres = []): int
+    {
+        [$where, $params] = $this->whereTracabilite($filtres);
+
+        $sql = "SELECT COUNT(*) AS c
+                FROM fidelite_mouvements m
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                $where";
+
+        $row = $this->db->fetch($sql, $params);
+
+        return (int) ($row['c'] ?? 0);
+    }
+
+    /**
+     * TRACABILITE : agregation par vendeur.
+     *
+     * ⚠️ L'agregation porte sur le nom FIGE : regrouper par `user_id`
+     *    eclaterait un meme vendeur en plusieurs lignes des qu'il change de
+     *    nom, ou perdrait ses mouvements apres sa suppression.
+     *
+     * @param array $filtres
+     *
+     * @return array
+     */
+    public function getTracabiliteParVendeur(array $filtres = []): array
+    {
+        [$where, $params] = $this->whereTracabilite($filtres);
+
+        $exprNom = $this->exprVendeurNom();
+        $exprCode = $this->exprVendeurCode();
+
+        $sql = "SELECT $exprNom AS vendeur_nom,
+                       $exprCode AS vendeur_code,
+                       COUNT(*) AS nb_mouvements,
+                       COUNT(DISTINCT m.vente_id) AS nb_tickets,
+                       COUNT(DISTINCT m.client_id) AS nb_clients,
+                       SUM(CASE WHEN m.points > 0 THEN m.points ELSE 0 END) AS points_gagnes,
+                       SUM(CASE WHEN m.points < 0 THEN -m.points ELSE 0 END) AS points_utilises,
+                       SUM(CASE WHEN m.points > 0 THEN m.valeur_fc ELSE 0 END) AS valeur_gagnee_fc,
+                       SUM(CASE WHEN m.points < 0 THEN -m.valeur_fc ELSE 0 END) AS valeur_utilisee_fc,
+                       SUM(m.points) AS points_nets,
+                       MAX(m.created_at) AS dernier_mouvement
+                FROM fidelite_mouvements m
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                $where
+                GROUP BY $exprNom, $exprCode
+                ORDER BY points_gagnes DESC, points_utilises DESC";
+
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /**
+     * TRACABILITE : agregation par client.
+     *
+     * @param array $filtres
+     *
+     * @return array
+     */
+    public function getTracabiliteParClient(array $filtres = []): array
+    {
+        [$where, $params] = $this->whereTracabilite($filtres);
+
+        $sql = "SELECT m.client_id,
+                       c.nom_client, c.numero AS client_numero, c.code_client,
+                       COUNT(*) AS nb_mouvements,
+                       SUM(CASE WHEN m.points > 0 THEN m.points ELSE 0 END) AS points_gagnes,
+                       SUM(CASE WHEN m.points < 0 THEN -m.points ELSE 0 END) AS points_utilises,
+                       SUM(m.points) AS points_nets,
+                       COUNT(DISTINCT " . $this->exprVendeurNom() . ") AS nb_vendeurs,
+                       GROUP_CONCAT(DISTINCT s.nom ORDER BY s.nom SEPARATOR ', ') AS boutiques,
+                       MAX(m.created_at) AS dernier_mouvement
+                FROM fidelite_mouvements m
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                LEFT JOIN shops s ON m.shop_id = s.id
+                LEFT JOIN clients c ON m.client_id = c.id
+                $where
+                GROUP BY m.client_id, c.nom_client, c.numero, c.code_client
+                ORDER BY points_gagnes DESC, points_nets DESC";
+
+        return $this->db->fetchAll($sql, $params);
+    }
+
+    /**
+     * TRACABILITE : la liste des vendeurs ayant au moins un mouvement.
+     *
+     * ⚠️ La liste est dedoublonnee sur le nom FIGE : deux homonymes
+     *    seraient confondus, mais c'est le prix de la durabilite (le nom
+     *    survit a la suppression du vendeur). Le code agent (`vendeur_code`)
+     *    permet de les distinguer si besoin.
+     *
+     * @param array $filtres
+     *
+     * @return array
+     */
+    public function getVendeursTracabilite(array $filtres = []): array
+    {
+        [$where, $params] = $this->whereTracabilite($filtres);
+
+        $exprNom = $this->exprVendeurNom();
+        $exprCode = $this->exprVendeurCode();
+
+        $sql = "SELECT DISTINCT $exprNom AS vendeur_nom, $exprCode AS vendeur_code
+                FROM fidelite_mouvements m
+                LEFT JOIN utilisateurs u ON m.user_id = u.id
+                $where
+                ORDER BY vendeur_nom";
+
+        return $this->db->fetchAll($sql, $params);
     }
 
     /**

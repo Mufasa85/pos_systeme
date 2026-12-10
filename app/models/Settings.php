@@ -2,7 +2,9 @@
 
 namespace App\Models;
 
-class Settings
+use App\Services\SettingsReader;
+
+class Settings implements SettingsReader
 {
     private $db;
 
