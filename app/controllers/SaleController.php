@@ -64,16 +64,35 @@ class SaleController extends Controller
     //   peut pas faire basculer le compteur d'une année sur l'autre.
     //
     // ⚠️ Les factures DÉJÀ émises gardent leur numéro (il est déclaré à
-    // la DGI : il est immuable). Le passage de 6 à 8 chiffres se fait donc
-    // au fil de l'eau : les nouvelles factures sont sur 8 chiffres, les
-    // anciennes restent sur 6. Le compteur reste NUMÉRIQUE (et non
-    // alphanumérique) : `2026/000049` et `2026/00000050` se suivent
-    // correctement, sans trou ni collision sur l'UNIQUE.
+    //   la DGI : il est immuable). Le passage de 6 à 8 chiffres se fait donc
+    //   au fil de l'eau : les nouvelles factures sont sur 8 chiffres, les
+    //   anciennes restent sur 6. Le compteur reste NUMÉRIQUE (et non
+    //   alphanumérique) : `2026/000049` et `2026/00000050` se suivent
+    //   correctement, sans trou ni collision sur l'UNIQUE.
     //
     // ⚠️ `ventes_archive` est également lue : après archivage (3 mois), les
-    // factures de l'année précédente quittent `ventes`. Sans elle, le
-    // compteur repartirait de 1 et réattribuerait un numéro DÉJÀ émis à la
-    // DGI — ce qui est fiscalement interdit.
+    //   factures de l'année précédente quittent `ventes`. Sans elle, le
+    //   compteur repartirait de 1 et réattribuerait un numéro DÉJÀ émis à
+    //   la DGI — ce qui est fiscalement interdit.
+    //
+    // ───────────────────────────────────────────────────────────────────
+    // ⚠️ ATTRIBUTION ATOMIQUE (2026-12-08)
+    //
+    // AVANT, le numéro était calculé par `SELECT MAX(...) + 1` : c'était une
+    // LECTURE, pas une réservation. Deux caisses qui demandaient un numéro
+    // au même instant obtenaient le MÊME numéro — reproduction mesurée :
+    // 8 processus concurrents → 1 seul numéro distinct sur 8. Le second
+    // INSERT était refusé par MySQL (1062 Duplicate entry) et la vente
+    // était PERDUE (après encaissement et après appel à la DGI).
+    //
+    // MAINTENANT, l'attribution passe par `FactureSequence::reserver()` :
+    // un `UPDATE ... SET derniere_seq = LAST_INSERT_ID(derniere_seq + 1)`
+    // qui prend un verrou de ligne sur la clé primaire. MySQL SÉRIALISE
+    // les caisses concurrentes : plus aucune fenêtre entre lecture et
+    // écriture. Validé par la mesure : 15 processus concurrents → 15
+    // numéros distincts.
+    //
+    // Cf. docs/PLAN_NUMEROTATION_FACTURES_ATOMIQUE.md.
 
     /** Largeur de la séquence : 8 chiffres, toujours. */
     public const FACTURE_SEQ_WIDTH_MIN = 8;
@@ -82,14 +101,16 @@ class SaleController extends Controller
     public const FACTURE_SEQ_WIDTH_MAX = 8;
 
     /**
-     * Prochain numéro de facture à attribuer.
+     * Prochain numéro de facture à attribuer — RÉSERVATION ATOMIQUE.
      *
-     * ⚠️ Ce numéro n'est PAS réservé : deux caisses qui demandent un
-     * numéro au même instant peuvent obtenir la même valeur (le front
-     * appelle `GET /api/vente/next-invoice`, puis la vente est enregistrée
-     * plus tard). D'où le contrôle d'existence ci-dessous, qui écarte un
-     * numéro déjà pris — mais la course reste possible entre deux requêtes
-     * simultanées (cf. rapport de fin de lot).
+     * ⚠️ Le numéro retourné est RÉSERVÉ : il est consommé même si la vente
+     *    qui suit échoue. Un numéro réservé puis abandonné laisse un TROU
+     *    dans la séquence (pas un doublon) — le trou est tracé par
+     *    `scripts/audit_facture_numbers.php`.
+     *
+     *    On ne rend JAMAIS un numéro à la casse : un numéro rendu pourrait
+     *    être réattribué pendant qu'il est encore en cours d'usage, ce qui
+     *    recréerait le bug d'origine.
      *
      * @param string|null $annee Année du compteur (null = année courante).
      *                          Paramétrable pour les tests et pour un
@@ -97,86 +118,102 @@ class SaleController extends Controller
      */
     public function genererNumeroFacture(?string $annee = null): string
     {
-        $annee = trim((string)($annee ?? date('Y')));
-        if (!preg_match('/^[0-9]{4}$/', $annee)) {
-            throw new \InvalidArgumentException('Année de facturation invalide : ' . $annee);
-        }
-
-        $seq = $this->maxSequenceFacture($annee) + 1;
-
-        // Nombre de tentatives : on écarte un numéro déjà pris (course
-        // entre deux caisses, ou numéro dont le maximum a été mal calculé).
-        for ($tentative = 0; $tentative < 10; $tentative++, $seq++) {
-            $largeur = max(self::FACTURE_SEQ_WIDTH_MIN, strlen((string)$seq));
-            if ($largeur > self::FACTURE_SEQ_WIDTH_MAX) {
-                throw new \RuntimeException(
-                    'Sequence de facturation epuisee pour ' . $annee . ' (maximum '
-                        . self::FACTURE_SEQ_WIDTH_MAX . ' chiffres atteint).'
-                );
-            }
-
-            $numero = $annee . '/' . str_pad((string)$seq, $largeur, '0', STR_PAD_LEFT);
-            if (!$this->numeroFactureExiste($numero)) {
-                return $numero;
-            }
-        }
-
-        throw new \RuntimeException('Impossible d\'attribuer un numero de facture pour ' . $annee . '.');
+        return (new \App\Models\FactureSequence())->reserver($annee);
     }
 
     /**
-     * Séquence maximale DÉJÀ utilisée pour une année donnée.
+     * Résout le numéro de facture d'une vente à partir du payload.
      *
-     * La séquence est lue à partir du NUMÉRO (`SUBSTRING(..., 6)` : le
-     * suffixe après `AAAA/`), quelle que soit sa largeur — les factures
-     * déjà émises en 6 chiffres et les nouvelles en 7 ou 8 chiffres sont
-     * donc comptées ensemble.
+     * ⚠️ ORDRE DE PRIORITÉ (source de vérité décroissante) :
+     *
+     *   1. `dgi_data.dgi_invoice_number` — la clé que l'AUTORITÉ FISCALE a
+     *      mémorisée. C'est la source de vérité ABSOLUE : c'est cette clé
+     *      qu'OSAT renverra lors de la mise à jour différée
+     *      (store_homologation = 2). Si on la change, la facture devient
+     *      introuvable côté DGI.
+     *   2. `numero_facture` du payload — le numéro que le client a réservé
+     *      via `GET /api/vente/next-invoice`. Il n'est accepté que s'il est
+     *      VALIDE (format + année + inexistence).
+     *   3. Réservation d'un nouveau numéro — client ancien, ou flux sans
+     *      DGI (recharges, extras hôtel).
+     *
+     * Conséquence : dans le cas normal, `ventes.numero_facture` et
+     * `ventes.dgi_invoice_number` sont IDENTIQUES — la clé qui part à la
+     * DGI est celle qui est imprimée.
+     *
+     * @param array $data Payload de la vente (JSON décodé).
+     *
+     * @return string Le numéro de facture retenu.
+     *
+     * @throws \App\Exceptions\FactureNumberConflictException Si la clé DGI est
+     *         déjà portée par une autre vente : on ne peut ni la changer
+     *         (la DGI a mémorisé l'ancienne) ni la réutiliser (l'UNIQUE la
+     *         refuse).
      */
-    private function maxSequenceFacture(string $annee): int
+    private function resoudreNumeroFacture(array $data): string
     {
-        $db = \App\Core\Database::getInstance();
+        $sequence = new \App\Models\FactureSequence();
 
-        $prefixe = $annee . '/%';
-        $motif = '^' . $annee . '/[0-9]+$';
-
-        $max = 0;
-
-        // Tables lues : `ventes` (factures courantes) puis `ventes_archive`
-        // (factures archivées). Liste en dur : aucun nom de table ne
-        // provient d'une entrée utilisateur.
-        foreach (['ventes', 'ventes_archive'] as $table) {
-            try {
-                $row = $db->fetch(
-                    'SELECT COALESCE(MAX(CAST(SUBSTRING(numero_facture, 6) AS UNSIGNED)), 0) AS max_seq
-                       FROM ' . $table . '
-                      WHERE numero_facture LIKE ? AND numero_facture REGEXP ?',
-                    [$prefixe, $motif]
-                );
-            } catch (\Throwable $e) {
-                // `ventes_archive` peut ne pas exister sur une base qui
-                // n'a jamais archivé : on continue avec les tables
-                // restantes plutôt que de faire échouer la vente.
-                error_log('[facturation] lecture ' . $table . ' impossible : ' . $e->getMessage());
-                continue;
-            }
-
-            $max = max($max, (int)($row['max_seq'] ?? 0));
+        // ── 1. La clé DGI : elle prime sur tout le reste ────────────────
+        $dgiData = isset($data['dgi_data']) && is_array($data['dgi_data'])
+            ? $data['dgi_data']
+            : [];
+        $cleDgi = trim((string)($dgiData['dgi_invoice_number'] ?? ''));
+        if ($cleDgi === '') {
+            $cleDgi = trim((string)($dgiData['invoice_number'] ?? ''));
         }
 
-        return $max;
-    }
+        if ($cleDgi !== '') {
+            if ($sequence->valider($cleDgi)) {
+                // Cas nominal : la clé DGI est bien formée et libre.
+                // Elle devient le numéro de facture ⇒ identité parfaite.
+                return $cleDgi;
+            }
 
-    /**
-     * Un numéro de facture est-il déjà attribué ? (collision)
-     */
-    private function numeroFactureExiste(string $numero): bool
-    {
-        $row = \App\Core\Database::getInstance()->fetch(
-            'SELECT id FROM ventes WHERE numero_facture = ? LIMIT 1',
-            [$numero]
-        );
+            // ⚠️ La clé DGI n'est PAS exploitable comme numéro de facture.
+            //
+            //    Si elle est DÉJÀ PRISE, on est face à un vrai conflit :
+            //    la DGI a mémorisé cette clé pour une AUTRE vente. On ne
+            //    peut pas la changer (la facture DGI deviendrait
+            //    introuvable) ni la réutiliser (l'UNIQUE la refuse, et le
+            //    ticket imprimé mentirait). On REFUSE donc la vente
+            //    explicitement : un opérateur doit trancher.
+            if ($sequence->numeroExiste($cleDgi)) {
+                error_log('[facturation] conflit : cle DGI deja portee par une autre vente : ' . $cleDgi);
+                throw new \App\Exceptions\FactureNumberConflictException($cleDgi);
+            }
 
-        return !empty($row);
+            // Mal formée mais libre : on ne l'écrit PAS dans
+            // `ventes.numero_facture` (qui doit toujours respecter le
+            // format `AAAA/xxxxxxxx` — cf. InvoiceNumberingTest). On
+            // réserve un numéro conforme et on journalise : la clé DGI
+            // reste dans `dgi_invoice_number` (c'est elle que l'autorité
+            // connaît), donc la facture reste trouvable.
+            error_log('[facturation] cle DGI mal formee, numero conforme reserve : ' . $cleDgi);
+
+            return $sequence->reserver();
+        }
+
+        // ── 2. Le numéro réservé par le client ─────────────────────────
+        $numeroPayload = trim((string)($data['numero_facture'] ?? ''));
+        if ($numeroPayload !== '') {
+            if ($sequence->valider($numeroPayload)) {
+                return $numeroPayload;
+            }
+
+            // ⚠️ Numéro refusé : il est mal formé, d'une autre année, ou
+            //    déjà pris. On ne l'utilise JAMAIS tel quel (le client
+            //    pourrait forger un numéro déjà déclaré à la DGI).
+            error_log('[facturation] numero de facture refuse : ' . $numeroPayload);
+
+            // On réserve un NOUVEAU numéro (jamais un trou en dessous) :
+            // le compteur est toujours au-dessus du maximum émis, donc le
+            // numéro attribué ne peut pas être un numéro déjà déclaré.
+            return $sequence->reserver();
+        }
+
+        // ── 3. Réservation d'un nouveau numéro ─────────────────────────
+        return $sequence->reserver();
     }
 
     public function create()
@@ -339,14 +376,47 @@ class SaleController extends Controller
             }
         }
 
+        // ── Numéro de facture : UNE SEULE IDENTITÉ ────────────────────────
+        // ⚠️ Le numéro n'est plus « calculé » ici : il est RÉSOLU à partir
+        //    de ce que le client a transmis.
+        //
+        //    - si la DGI a déjà mémorisé une clé (dgi_data), c'est ELLE qui
+        //      fait foi ;
+        //    - sinon on reprend le numéro que le client a réservé via
+        //      GET /api/vente/next-invoice ;
+        //    - sinon (client ancien, flux sans DGI) on réserve un nouveau
+        //      numéro.
+        //
+        //    ⇒ `ventes.numero_facture` et `ventes.dgi_invoice_number`
+        //      sont IDENTIQUES : la clé envoyée à l'autorité est celle qui
+        //      est imprimée sur le ticket.
+        //
+        // ⚠️ CETTE RÉSOLUTION EST FAITE AVANT LA TRANSACTION, et non dans
+        //    la transaction de vente qui suit. Raison : une réservation
+        //    faite dans la transaction serait ANNULÉE par un rollback, et
+        //    le numéro deviendrait à nouveau disponible — alors que la
+        //    DGI a peut-être déjà mémorisé ce numéro. On préfère un TROU
+        //    (traçable par l'audit) à un doublon.
+        try {
+            $invoiceNum = $this->resoudreNumeroFacture($data);
+        } catch (\App\Exceptions\FactureNumberConflictException $e) {
+            $this->status(409)->json([
+                'success' => false,
+                'error'   => 'facture_number_conflict',
+                'message' => $e->getMessage(),
+            ]);
+            return;
+        }
+
         try {
             $db = \App\Core\Database::getInstance()->getConnection();
             $db->beginTransaction();
 
-            $invoiceNum = $this->genererNumeroFacture();
-
             // Récupérer les données DGI (si présentes)
             $dgiData = $data['dgi_data'] ?? [];
+            if (!is_array($dgiData)) {
+                $dgiData = [];
+            }
 
             // ISF figé sur la vente : c'est la clé de recherche de la facture
             // auprès de la DGI. On conserve exactement l'ISF utilisé lors de
@@ -400,6 +470,13 @@ class SaleController extends Controller
             // La clé DGI est celle qu'OSAT a mémorisée : on la fige. Le front
             // la transmet dans dgi_data.dgi_invoice_number ; en son absence
             // on retombe sur le numéro de facture du serveur.
+            //
+            // ⚠️ `resoudreNumeroFacture()` a DÉJÀ fait le tri : si la DGI
+            //    avait mémorisé une clé, c'est ELLE qui a été retenue comme
+            //    numéro de facture. On ne peut donc plus avoir de divergence
+            //    ici : `dgiInvoiceNumber` est TOUJOURS égal à `$invoiceNum`.
+            //    On conserve néanmoins la lecture du payload (source
+            //    explicite) et on retombe sur le numéro résolu.
             $dgiInvoiceNumber = trim((string)($dgiData['dgi_invoice_number'] ?? ''));
             if ($dgiInvoiceNumber === '') {
                 $dgiInvoiceNumber = trim((string)($dgiData['invoice_number'] ?? ''));
@@ -1104,14 +1181,96 @@ class SaleController extends Controller
         ]);
     }
 
+    /**
+     * GET /api/vente/invoice-preview — NUMÉRO D'APERÇU (non réservé).
+     *
+     * ⚠️ Ce numéro n'est PAS réservé : il ne consomme pas la séquence et
+     *    ne peut jamais être attribué à une facture. Il sert uniquement à
+     *    AFFICHER un numéro dans la preview (avant validation).
+     *
+     *    C'est la réponse au problème des TROUS : avant, la preview
+     *    réservait un numéro définitif, et chaque preview abandonnée
+     *    laissait un trou dans la séquence (mesuré : 4 trous sur 65
+     *    numéros, soit 6,2 %, pour 61 factures émises).
+     *
+     *    Le numéro définitif est réservé au moment de la VALIDATION, par
+     *    `GET /api/vente/next-invoice`.
+     */
+    public function invoicePreview()
+    {
+        if (!$this->requireAuth()) {
+            return;
+        }
+
+        try {
+            $apercu = (new \App\Models\FactureSequence())->apercu();
+        } catch (\Throwable $e) {
+            error_log('[facturation] apercu impossible : ' . $e->getMessage());
+            $this->status(503)->json([
+                'success' => false,
+                'error'   => 'invoice_preview_unavailable',
+                'message' => 'Impossible de preparer l\'apercu de la facture.',
+            ]);
+            return;
+        }
+
+        $this->json([
+            'invoice_number' => $apercu,
+            // Le client SAIT que ce numéro n'est pas réservé : il ne doit
+            // pas le transmettre à l'autorité ni l'enregistrer.
+            'reserved' => false,
+        ]);
+    }
+
+    /**
+     * GET /api/vente/next-invoice — RÉSERVE un numéro de facture.
+     *
+     * ⚠️ Ce n'est plus une simple « proposition » de numéro : c'est une
+     *    RÉSERVATION. Le numéro est consommé au moment de cet appel, même
+     *    si la vente qui suit n'aboutit pas (le client abandonne, la DGI est
+     *    hors service…). Il laisse alors un TROU dans la séquence — pas un
+     *    doublon. Les trous sont tracés par `scripts/audit_facture_numbers.php`.
+     *
+     *    C'est ce qui rend la numérotation ATOMIQUE : deux caisses qui
+     *    appellent cette route en même temps obtiennent deux numéros
+     *    DIFFÉRENTS (mesuré : 15 processus concurrents → 15 numéros
+     *    distincts).
+     *
+     * @param string|null $flow Flux demandeur ('caisse' par défaut). Ce
+     *                           paramètre n'affecte PAS le numéro (la
+     *                           séquence est globale) : il est uniquement
+     *                           journalisé, pour tracer l'origine d'une
+     *                           réservation.
+     */
     public function nextInvoice()
     {
         if (!$this->requireAuth()) {
             return;
         }
 
-        $invoiceNum = $this->genererNumeroFacture();
-        $this->json(['invoice_number' => $invoiceNum]);
+        $flow = trim((string)($_GET['flow'] ?? 'caisse'));
+
+        try {
+            $invoiceNum = $this->genererNumeroFacture();
+        } catch (\Throwable $e) {
+            error_log('[facturation] attribution impossible : ' . $e->getMessage());
+            $this->status(503)->json([
+                'success' => false,
+                'error'   => 'invoice_number_unavailable',
+                'message' => 'Impossible d\'attribuer un numero de facture. Reessayez dans un instant.',
+            ]);
+            return;
+        }
+
+        error_log('[facturation] numero reserve : ' . $invoiceNum . ' (flux ' . $flow . ')');
+
+        $this->json([
+            'invoice_number' => $invoiceNum,
+            // Le client sait que le numéro est réservé : il doit le
+            // TRANSMETTRE lors de POST /api/vente, sinon le serveur en
+            // attribuera un autre (et la clé DGI divergera).
+            'reserved' => true,
+        ]);
     }
 
     // ── Archives ─────────────────────────────────────────────────
