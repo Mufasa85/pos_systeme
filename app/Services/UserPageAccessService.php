@@ -59,7 +59,7 @@ final class UserPageAccessService
      * @var array<string, array{label: string, family: string}>
      */
     private const CATALOG = [
-        // ── Pages generales (13) ───────────────────────────────────────────
+        // ── Pages generales (14) ───────────────────────────────────────────
         'dashboard'     => ['label' => 'Tableau de bord',        'family' => self::FAMILY_GENERAL],
         'caisse'        => ['label' => 'Caisse / POS',           'family' => self::FAMILY_GENERAL],
         'recharges'     => ['label' => 'Recharges',               'family' => self::FAMILY_GENERAL],
@@ -73,6 +73,7 @@ final class UserPageAccessService
         'categories'    => ['label' => 'Categories',              'family' => self::FAMILY_GENERAL],
         'taxes'         => ['label' => 'Taxes',                   'family' => self::FAMILY_GENERAL],
         'parametres'    => ['label' => 'Parametres',              'family' => self::FAMILY_GENERAL],
+        'fidelite'      => ['label' => 'Fidelite',                'family' => self::FAMILY_GENERAL],
 
         // ── Pages Hotel (9) ───────────────────────────────────────────────
         'hotel_tableau_bord' => ['label' => 'Tableau de bord',       'family' => self::FAMILY_HOTEL],
