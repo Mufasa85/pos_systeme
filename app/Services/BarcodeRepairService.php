@@ -136,10 +136,23 @@ class BarcodeRepairService
             $newBarcode = (string) $original;
 
             // Collision : un produit portant déjà ce code-barres existe.
+            //
+            // ⚠️ La collision n'existe QUE dans la MÊME boutique (migration
+            //    2026_12_05 : l'UNIQUE est composite
+            //    `(shop_id, code_barres)`). Un produit d'une autre boutique
+            //    portant le même code n'est PAS une collision : le
+            //    réécrire serait sans effet, et le supprimer detruirait
+            //    le catalogue d'une autre boutique.
+            //
+            // ⚠️ Le placeholder de boutique est POSITIONNEL (`?`) : la
+            //    requête contient déjà des placeholders positionnels, et
+            //    MySQL refuse de mélanger nommés et positionnels
+            //    (SQLSTATE[HY093]).
             $collisionStmt = $this->pdo->prepare(
-                'SELECT id, code_barres, nom, shop_id FROM produits WHERE code_barres = ? AND id <> ?'
+                'SELECT id, code_barres, nom, shop_id FROM produits
+                 WHERE code_barres = ? AND id <> ? AND shop_id <=> ?'
             );
-            $collisionStmt->execute([$newBarcode, $row['id']]);
+            $collisionStmt->execute([$newBarcode, $row['id'], $row['shop_id']]);
             $collision = $collisionStmt->fetch(\PDO::FETCH_ASSOC);
 
             if ($collision) {
