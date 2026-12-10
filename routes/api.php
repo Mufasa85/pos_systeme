@@ -6,6 +6,7 @@ use App\Controllers\AuthController;
 use App\Controllers\CaisseBrouillonController;
 use App\Controllers\CategoryController;
 use App\Controllers\ClientController;
+use App\Controllers\ClientFideliteImportController;
 use App\Controllers\CompanyInfoController;
 use App\Controllers\DashboardController;
 use App\Controllers\DgiSyncController;
@@ -402,9 +403,24 @@ Router::get('/api/fidelite/client/code', [FideliteController::class, 'clientParC
 Router::get('/api/fidelite/client/[i:id]/mouvements', [FideliteController::class, 'mouvements']);
 // Attribution d'une carte de fidelite (code imprimable / scannable).
 Router::post('/api/fidelite/carte/[i:id]', [FideliteController::class, 'attribuerCarte']);
+
+// TRACABILITE : « quel vendeur a encaisse quels points pour quel client ».
+// Lecture + export CSV. Reserve aux administrateurs (garde du controleur :
+// le solde de fidelite est un passif commercial).
+Router::get('/api/fidelite/tracabilite', [FideliteController::class, 'tracabilite']);
+Router::get('/api/fidelite/tracabilite/export', [FideliteController::class, 'exportTracabilite']);
 // Configuration du programme : reservee aux administrateurs, comme les
 // autres parametres du POS (`/api/settings`).
 Router::post('/api/fidelite/parametres', [FideliteController::class, 'updateParametres'], 'parametres');
+
+// ── Import de clients + points de fidelite (Excel) ─────────────────
+//
+// Le flux est en 2 temps : `analyse` (dry-run, aucune ecriture) puis
+// `executer`. Reserve aux administrateurs : la base clients contient des
+// donnees personnelles et le solde de fidelite est un passif commercial.
+Router::get('/api/fidelite/import/template', [ClientFideliteImportController::class, 'template']);
+Router::post('/api/fidelite/import/analyse', [ClientFideliteImportController::class, 'analyse']);
+Router::post('/api/fidelite/import/executer', [ClientFideliteImportController::class, 'executer']);
 
 // ── Source du taux de change ─────────────────────────────────────
 //
@@ -432,6 +448,9 @@ Router::get('/api/settings/paper-type', [SettingsController::class, 'getPaperTyp
 // Padding d'affichage des articles sur le ticket (57mm / 80mm)
 Router::post('/api/settings/receipt-padding', [SettingsController::class, 'updateReceiptPadding'], 'parametres');
 Router::get('/api/settings/receipt-padding', [SettingsController::class, 'getReceiptPadding'], 'parametres');
+// Épaisseur du texte du ticket (57mm / 80mm) — lisibilité sur imprimante thermique
+Router::post('/api/settings/receipt-font-weight', [SettingsController::class, 'updateReceiptFontWeight'], 'parametres');
+Router::get('/api/settings/receipt-font-weight', [SettingsController::class, 'getReceiptFontWeight'], 'parametres');
 // Logo du magasin (facture imprimée)
 Router::post('/api/settings/logo', [SettingsController::class, 'uploadLogo'], 'parametres');
 Router::post('/api/settings/logo/delete', [SettingsController::class, 'deleteLogo'], 'parametres');
@@ -676,7 +695,14 @@ Router::post('/api/dgi', function () {
     }
 
     // Forward vers le serveur DGI
-    $dgiUrl = 'https://osat-energie.com/dgi/';
+    //
+    // ⚠️ L'URL par defaut est celle d'OSAT. Elle peut etre remplacee par la
+    //    variable d'environnement `DGI_API_URL` : c'est ce qui permet de
+    //    VERIFIER la charge utile reellement envoyee sur le fil (cf.
+    //    `scripts/capture_osat_payload.php`) sans modifier le code de
+    //    production. En production, la variable n'est pas definie : le
+    //    comportement est inchange.
+    $dgiUrl = getenv('DGI_API_URL') ?: 'https://osat-energie.com/dgi/';
     $postData = json_encode($input);
 
     $ch = curl_init($dgiUrl);
