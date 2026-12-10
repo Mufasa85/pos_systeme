@@ -142,15 +142,77 @@ class HotelFactureController extends Controller
     }
 
     /**
-     * Génère le numero_facture officiel pour la facture hôtel.
-     * Délègue à Sale::generateInvoiceNumber() pour rester sur le compteur
-     * annuel officiel (format `AAAA/xxxxxx`) partagé avec /caisse. C'est
-     * important pour l'export comptable et les exports DGI multi-boutique :
-     * la facture hôtel est une vente comme une autre dans `ventes`.
+     * Résout le numero_facture officiel pour la facture hôtel.
+     *
+     * ⚠️ MÊME RÈGLE QUE LA CAISSE (2026-12-08) : le numéro n'est plus
+     *    « calculé » par un MAX()+1 (course entre deux caisses), il est
+     *    RÉSERVÉ de façon atomique.
+     *
+     *    Ordre de priorité (identique à `SaleController::resoudreNumeroFacture`) :
+     *      1. la clé DGI (`dgi_data.dgi_invoice_number`) — c'est celle que
+     *         l'AUTORITÉ a mémorisée, elle fait foi ;
+     *      2. le numéro transmis par le client (`numero_facture`) — accepté
+     *         seulement s'il est valide (format + année + inexistence) ;
+     *      3. réservation d'un nouveau numéro.
+     *
+     *    ⇒ `ventes.numero_facture` et `ventes.dgi_invoice_number` sont
+     *      IDENTIQUES : la facture hôtel porte la même clé que celle
+     *      déclarée à la DGI.
+     *
+     *    C'est important pour l'export comptable et les exports DGI
+     *    multi-boutique : la facture hôtel est une vente comme une autre
+     *    dans `ventes`, et elle partage le compteur annuel officiel.
+     *
+     * @param array $input Payload de la facture hôtel.
      */
-    private function generateNumeroFacture(): string
+    private function generateNumeroFacture(array $input = []): string
     {
-        return (new \App\Models\Sale())->generateInvoiceNumber();
+        $sequence = new \App\Models\FactureSequence();
+
+        $dgiData = isset($input['dgi_data']) && is_array($input['dgi_data'])
+            ? $input['dgi_data']
+            : [];
+
+        // ── 1. La clé DGI : elle prime sur tout le reste ────────────────
+        $cleDgi = trim((string)($dgiData['dgi_invoice_number'] ?? ''));
+        if ($cleDgi === '') {
+            $cleDgi = trim((string)($dgiData['invoice_number'] ?? ''));
+        }
+
+        if ($cleDgi !== '') {
+            if ($sequence->valider($cleDgi)) {
+                return $cleDgi;
+            }
+
+            if ($sequence->numeroExiste($cleDgi)) {
+                error_log('[hotel-fac] conflit : cle DGI deja portee par une autre vente : ' . $cleDgi);
+                throw new \App\Exceptions\FactureNumberConflictException($cleDgi);
+            }
+
+            // Mal formée mais libre : on ne l'écrit PAS dans
+            // `ventes.numero_facture` (qui doit toujours respecter le
+            // format `AAAA/xxxxxxxx`). On réserve un numéro conforme : la
+            // clé DGI reste dans `dgi_invoice_number` (c'est elle que
+            // l'autorité connaît), donc la facture reste trouvable.
+            error_log('[hotel-fac] cle DGI mal formee, numero conforme reserve : ' . $cleDgi);
+
+            return $sequence->reserver();
+        }
+
+        // ── 2. Le numéro réservé par le client ─────────────────────────
+        $numeroPayload = trim((string)($input['numero_facture'] ?? ''));
+        if ($numeroPayload !== '') {
+            if ($sequence->valider($numeroPayload)) {
+                return $numeroPayload;
+            }
+
+            error_log('[hotel-fac] numero de facture refuse : ' . $numeroPayload);
+
+            return $sequence->reserver();
+        }
+
+        // ── 3. Réservation d'un nouveau numéro ─────────────────────────
+        return $sequence->reserver();
     }
 
     /**
@@ -1089,6 +1151,21 @@ class HotelFactureController extends Controller
         // via /api/service-bill (cf. facture.php + InvoiceController existant).
         $dgiData = isset($input['dgi_data']) && is_array($input['dgi_data']) ? $input['dgi_data'] : [];
 
+        // ── Numéro de facture : UNE SEULE IDENTITÉ ────────────────────────
+        // ⚠️ La résolution se fait AVANT la transaction, pour la même
+        //    raison que dans SaleController::create : un rollback ne doit
+        //    JAMAIS libérer un numéro que la DGI a déjà mémorisé.
+        try {
+            $numeroFacture = $this->generateNumeroFacture($input);
+        } catch (\App\Exceptions\FactureNumberConflictException $e) {
+            $this->jsonOut([
+                'success' => false,
+                'error'   => 'facture_number_conflict',
+                'message' => $e->getMessage(),
+            ], 409);
+            return;
+        }
+
         // ── Transaction ──
         $pdo = $db->getConnection();
         try {
@@ -1111,7 +1188,6 @@ class HotelFactureController extends Controller
 
             $pdo->beginTransaction();
 
-            $numeroFacture = $this->generateNumeroFacture();
             $clientId = !empty($sejour['guest_client_id']) ? (int)$sejour['guest_client_id'] : null;
 
             // ── Statut de synchronisation DGI ───────────────────────────────
@@ -1123,11 +1199,10 @@ class HotelFactureController extends Controller
             // callback OSAT (POST /api/dgi/update), soit par la relecture
             // automatique (scripts/sync_dgi_pending.php).
             //
-            // Attention : la clé DGI est celle OBTENUE PAR LE FRONT lors de
-            // l'appel à OSAT (/api/vente/next-invoice), pas le numéro
-            // regénéré par le serveur plus bas — les deux peuvent diverger
-            // (deux caisses simultanées). Le front la transmet dans
-            // dgi_data.dgi_invoice_number.
+            // ⚠️ `generateNumeroFacture()` a DÉJÁ fait le tri : si la DGI
+            //    avait mémorisé une clé, c'est ELLE qui a été retenue comme
+            //    numéro de facture. Il ne peut donc plus y avoir de
+            //    divergence entre `numero_facture` et `dgi_invoice_number`.
             $dgiService = new \App\Services\DgiSyncService();
 
             $homologation = false;

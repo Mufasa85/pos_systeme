@@ -539,20 +539,100 @@ class SettingsController extends Controller
     {
         $shopId = $this->isSuperAdmin() ? null : $this->getShopId();
 
-        $defaults = [
-            '57mm' => ['h' => 0, 'v' => 1],
-            '80mm' => ['h' => 0, 'v' => 1],
-        ];
+        // ⚠️ Délégué à `PrintSettingsService` : SOURCE UNIQUE de vérité.
+        $service = new \App\Services\PrintSettingsService($this->settingsModel);
 
-        $result = [];
-        foreach (['57mm', '80mm'] as $format) {
-            $raw = $this->settingsModel->get('receipt_padding_' . $format, $shopId);
-            $decoded = $raw ? json_decode($raw, true) : null;
-            $result[$format] = (is_array($decoded) && isset($decoded['h'], $decoded['v']))
-                ? ['h' => (float)$decoded['h'], 'v' => (float)$decoded['v']]
-                : $defaults[$format];
+        $this->json([
+            '57mm' => $service->padding('57mm', $shopId),
+            '80mm' => $service->padding('80mm', $shopId),
+        ]);
+    }
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // ÉPAISSEUR DU TEXTE DU TICKET (57mm / 80mm)
+    // ──────────────────────────────────────────────────────────────────────────
+    // Sur imprimante thermique, un texte fin (gris, italique, corps < 10px)
+    // est restitue en TRAME DE POINTS : il parait pale et illisible.
+    // On permet donc de renforcer le corps du texte du ticket.
+    //
+    // Valeurs acceptees : 400 (normal), 500, 600 (semi-gras), 700 (gras).
+    // Defaut : 700 (gras) — le mode le plus lisible sur papier thermique.
+    // ──────────────────────────────────────────────────────────────────────────
+
+    private const RECEIPT_FONT_WEIGHTS = [400, 500, 600, 700];
+
+    /**
+     * Poids du texte du ticket pour un format donne (repli : gras).
+     *
+     * ⚠️ Délégué à `PrintSettingsService` : c'est la SOURCE UNIQUE de vérité
+     *    (le layout et cette API doivent renvoyer la MÊME valeur).
+     */
+    private function receiptFontWeight(string $format, $shopId): int
+    {
+        return (new \App\Services\PrintSettingsService($this->settingsModel))
+            ->fontWeight($format, $shopId);
+    }
+
+    // GET /api/settings/receipt-font-weight - Poids du texte par format (57mm / 80mm)
+    public function getReceiptFontWeight()
+    {
+        $shopId = $this->isSuperAdmin() ? null : $this->getShopId();
+
+        $this->json([
+            '57mm' => $this->receiptFontWeight('57mm', $shopId),
+            '80mm' => $this->receiptFontWeight('80mm', $shopId),
+        ]);
+    }
+
+    // POST /api/settings/receipt-font-weight - Mettre a jour le poids du texte du ticket
+    // Payload attendu : { paper_type: '57mm'|'80mm', font_weight: 400|500|600|700 }
+    public function updateReceiptFontWeight()
+    {
+        if (!$this->requireAdmin()) {
+            return;
         }
 
-        $this->json($result);
+        $allowedFormats = ['57mm', '80mm'];
+
+        $raw = file_get_contents('php://input');
+        $json = $raw !== '' ? json_decode($raw, true) : null;
+        $input = (!empty($_POST)) ? $_POST : (is_array($json) ? $json : []);
+
+        $paperType = $input['paper_type'] ?? null;
+        $fontWeight = $input['font_weight'] ?? null;
+
+        if (!in_array($paperType, $allowedFormats, true)) {
+            $this->status(400)->json([
+                'error' => 'Format de papier invalide. Formats acceptés : ' . implode(', ', $allowedFormats),
+            ]);
+            return;
+        }
+
+        if (!is_numeric($fontWeight)) {
+            $this->status(400)->json(['error' => 'Le poids du texte doit être numérique']);
+            return;
+        }
+
+        $fontWeight = (int)round((float)$fontWeight);
+
+        if (!in_array($fontWeight, self::RECEIPT_FONT_WEIGHTS, true)) {
+            $this->status(400)->json([
+                'error' => 'Poids du texte invalide. Valeurs acceptées : ' . implode(', ', self::RECEIPT_FONT_WEIGHTS),
+            ]);
+            return;
+        }
+
+        $shopId = $this->getShopId();
+        try {
+            $this->settingsModel->set('receipt_font_weight_' . $paperType, (string)$fontWeight, $shopId);
+            $this->json([
+                'success' => true,
+                'message' => 'Épaisseur du texte du ticket mise à jour',
+                'paper_type' => $paperType,
+                'font_weight' => $fontWeight,
+            ]);
+        } catch (\Exception $e) {
+            $this->status(500)->json(['error' => 'Erreur: ' . $e->getMessage()]);
+        }
     }
 }

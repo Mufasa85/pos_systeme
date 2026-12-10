@@ -1,0 +1,70 @@
+/* ============================================
+   FIDÉLITÉ — styles de la page /fidelite
+   ============================================
+   ⚠️ Pourquoi un fichier à part ? `styles.css` et `recharges.css` sont
+   des fichiers PARTAGÉS (tous les editors y touchent). Les classes
+   `.modal-body` / `.modal-footer` n'existent que dans `recharges.css`,
+   qui n'est chargé que sur la page « Recharges » : sur `/fidelite`, seul
+   `styles.css` est chargé. Ce fichier porte donc ce qui est propre à
+   la page fidélité, sans impacter les autres pages.
+
+   Rappel du vocabulaire des modales du projet (cf. `caisse.php`) :
+   `.modal` = overlay, `.modal-content` = la boîte, `.modal-header`,
+   `.modal-actions`. `styles.css` définit `.modal { display:none }` et
+   `.modal.active { display:flex }`.
+   ============================================ */
+
+/* ── Tableau du rapport d'import ────────────────────────────────
+   `.data-table` a un padding de 1rem : trop aéré pour un rapport
+   dense de 7 colonnes. On le compacte. */
+#fidelite-import-rapport-body td,
+#fidelite-import-rapport-body th {
+    padding: 0.5rem 0.75rem;
+}
+
+#fidelite-import-rapport-body tr:last-child td {
+    border-bottom: none;
+}
+
+/* Le message d'une ligne rejetée doit sauter aux yeux. */
+#fidelite-import-rapport-body tr[style*="fef2f2"] td {
+    font-size: 0.78rem;
+}
+
+/* Colonnes du rapport : le nom et le telephone ne doivent PAS se couper
+   (le message, lui, a le droit de passer a la ligne). */
+#fidelite-import-rapport-body td:nth-child(3),
+#fidelite-import-rapport-body td:nth-child(4) {
+    white-space: nowrap;
+}
+
+#fidelite-import-rapport-body td:last-child {
+    white-space: normal;
+    min-width: 180px;
+}
+
+/* ── Tableau de l'historique des mouvements ─────────────────────
+   9 colonnes : on resserre les cellules pour éviter le scroll
+   horizontal sur un écran de 1440 px. */
+#fidelite-mouvements-modal .data-table td {
+    padding: 0.5rem 0.75rem;
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+#fidelite-mouvements-modal .data-table th {
+    padding: 0.6rem 0.75rem;
+}
+
+#fidelite-mouvements-modal .data-table td:last-child,
+#fidelite-mouvements-modal .data-table th:last-child {
+    white-space: normal;
+}
+
+/* ── Compteurs du rapport ───────────────────────────────────────
+   Les cartes sont generées en JS (inline) ; on ne fait ici que
+   garantir l'alignement des chiffres. */
+#fidelite-import-rapport-resume div[style*="font-variant-numeric"],
+#fidelite-import-rapport-resume div[style*="font-weight:700"] {
+    font-variant-numeric: tabular-nums;
+}

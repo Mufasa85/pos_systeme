@@ -136,6 +136,29 @@ class PageController extends Controller
         $data['currentRole'] = $_SESSION['role'] ?? '';
         $data['currentShopId'] = $shopId;
 
+        // ── Réglages d'impression du ticket (résolus CÔTÉ SERVEUR) ──────────
+        // Le format de papier, le padding et l'épaisseur du texte sont lus ICI
+        // et injectés dans le HTML (cf. `PRINT_SETTINGS` dans `header.php`),
+        // pas récupérés par une requête JS à chaque impression.
+        //
+        // ⚠️ Pourquoi : l'impression est un chemin CRITIQUE. Ajouter une
+        //    requête HTTP sérielle dessus (format → padding → poids) ajoute
+        //    ~100 ms de latence PAR impression, pour une valeur qui ne change
+        //    qu'à l'ouverture de la page. Le serveur résout ces réglages en
+        //    base (1 lecture SQL par clé) : c'est gratuit.
+        //
+        // L'API `/api/settings/receipt-font-weight` reste disponible pour les
+        // pages SANS layout serveur (ex. `/facture-client`, publique) et pour
+        // l'app mobile.
+        $printSettingsService = new \App\Services\PrintSettingsService();
+        $printSettings = $printSettingsService->all($shopId);
+        $data['paperType'] = $printSettings['paperType'];
+        $data['receiptFontWeight'] = $printSettings['receiptFontWeight'];
+        $data['receiptPadding'] = $printSettings['receiptPadding'];
+        // Poids appliqué au format COURANT (57mm / 80mm) — utilisé par le
+        // style d'impression du ticket dans `header-minimal.php`.
+        $data['receiptFontWeightCurrent'] = $printSettingsService->fontWeight($printSettings['paperType'], $shopId);
+
         // Current user profile image
         $data['currentUserProfileImage'] = null;
         if (isset($_SESSION['user_id'])) {

@@ -2322,6 +2322,22 @@ body {
        texte en noir pur pour l'impression, quelle que soit la couleur
        definie en ligne (inline style) a l'ecran. */
     color: #000 !important;
+    /* Idem pour l'italique : la trame de points rend l'italique
+       illisible sur papier thermique (textes « Merci de votre visite »,
+       « Exoneration », annotations de remise...). */
+    font-style: normal !important;
+    /* Epaisseur du texte : un texte fin (gris, balises small, badge de
+       taxe) est illisible sur imprimante thermique. On le force en gras
+       (700) par defaut ; le reglage par format est applique par
+       paper-type.js (cf. /api/settings/receipt-font-weight). */
+    font-weight: 700 !important;
+  }
+
+  /* On conserve la hierarchie visuelle : ces elements restent en gras. */
+  .receipt-header .store-name,
+  .receipt-total-row.grand-total,
+  .receipt-footer .barcode {
+    font-weight: 700 !important;
   }
 
   .receipt {

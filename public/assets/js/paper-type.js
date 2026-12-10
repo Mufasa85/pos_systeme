@@ -23,22 +23,142 @@
         '80mm': { h: 0, v: 1 }
     };
 
-    function loadReceiptPadding(cb) {
-        try {
-            fetch(APP_URL + '/api/settings/receipt-padding', { credentials: 'same-origin' })
-                .then(function (r) { return r.json(); })
-                .then(function (data) {
-                    if (data && data['57mm'] && data['80mm']) {
-                        receiptPadding = data;
-                    }
-                    if (typeof cb === 'function') cb(receiptPadding);
-                })
-                .catch(function () {
-                    if (typeof cb === 'function') cb(receiptPadding);
-                });
-        } catch (e) {
-            if (typeof cb === 'function') cb(receiptPadding);
+    // Cache de l'épaisseur du texte par format (chargé depuis
+    // /api/settings/receipt-font-weight).
+    //
+    // ⚠️ Sur imprimante thermique, un texte fin (gris, italique, corps < 10px)
+    //    est restitue en TRAME DE POINTS : il parait pale et illisible.
+    //    Le poids se configure par format ; défaut = 700 (gras), le mode le
+    //    plus lisible sur papier thermique.
+    let receiptFontWeight = {
+        '57mm': 700,
+        '80mm': 700
+    };
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // SYNCHRONISATION AVEC LA CONSTANTE SERVEUR `PRINT_SETTINGS`
+    // ──────────────────────────────────────────────────────────────────────────
+    // Le layout (`header.php` / `header-minimal.php`) injecte déjà le format,
+    // le padding et l'épaisseur du texte, résolus côté serveur
+    // (cf. `PrintSettingsService`).
+    //
+    // ⚠️ L'impression est un chemin CRITIQUE : le caissier clique et attend.
+    //    Récupérer ces valeurs par une requête HTTP à chaque impression
+    //    ajouterait ~100 ms de latence par requête, en série.
+    //
+    // On lit donc la constante serveur (0 requête). L'API ne sert plus que de
+    // REPLI pour les pages sans layout serveur (`/facture-client`, publique).
+    //
+    // ⚠️ Cette fonction est rappelée AVANT CHAQUE impression : la page
+    //    Paramètres met à jour `PRINT_SETTINGS` en place après sauvegarde,
+    //    donc le nouveau réglage s'applique sans recharger la page.
+    //
+    // ⚠️ Placé APRÈS la déclaration des caches : en mode strict, les `let`
+    //    sont en zone morte (TDZ) jusqu'à leur déclaration.
+    function syncFromServerSettings() {
+        var s = (typeof PRINT_SETTINGS !== 'undefined') ? PRINT_SETTINGS : null;
+        if (!s) return false;
+
+        if (s.paperType) {
+            currentPaperType = s.paperType;
         }
+
+        if (s.receiptPadding && s.receiptPadding['57mm'] && s.receiptPadding['80mm']) {
+            receiptPadding = s.receiptPadding;
+        }
+
+        var fw = s.receiptFontWeight;
+        if (fw !== undefined && fw !== null) {
+            var w57 = parseInt(fw['57mm'], 10) || 700;
+            var w80 = parseInt(fw['80mm'], 10) || 700;
+            receiptFontWeight = { '57mm': w57, '80mm': w80 };
+        }
+
+        return true;
+    }
+
+    syncFromServerSettings();
+
+    // ──────────────────────────────────────────────────────────────────────────
+    // CHARGEMENT DES RÉGLAGES D'IMPRESSION
+    // ──────────────────────────────────────────────────────────────────────────
+    // Stratégie (par ordre de préférence) :
+    //   1. Constante serveur `PRINT_SETTINGS` (déjà dans le HTML) → 0 requête
+    //   2. API (repli : pages sans layout serveur, ex. `/facture-client`)
+    //
+    // ⚠️ Les 3 requêtes de repli sont lancées EN PARALLÈLE (`Promise.all`) :
+    //    elles sont indépendantes (aucune dépendance de données). En série
+    //    elles coûteraient 3 × latence ; en parallèle, 1 × latence.
+    //
+    // Le résultat est MÉMORISÉ : les impressions suivantes n'y touchent plus.
+
+    // Vrai si les réglages ont déjà été chargés (constante serveur OU repli API).
+    // Après le repli API, les impressions suivantes ne relancent plus de fetch.
+    let settingsLoaded = false;
+
+    function fetchJson(url) {
+        return fetch(APP_URL + url, { credentials: 'same-origin' })
+            .then(function (r) { return r.json(); });
+    }
+
+    /**
+     * Charge les 3 réglages d'impression (format, padding, poids).
+     * - Si le serveur a déjà injecté `PRINT_SETTINGS` : aucune requête.
+     * - Sinon : 3 requêtes EN PARALLÈLE, puis mémorisation.
+     */
+    function loadPrintSettings(cb) {
+        // Resynchronisation avec la constante serveur : le réglage peut avoir
+        // été modifié depuis le dernier chargement (page Paramètres).
+        if (syncFromServerSettings()) {
+            injectDocumentPrintStyles(currentPaperType);
+            if (typeof cb === 'function') cb();
+            return;
+        }
+
+        // Repli API : déjà chargé → on n'y touche plus.
+        if (settingsLoaded) {
+            injectDocumentPrintStyles(currentPaperType);
+            if (typeof cb === 'function') cb();
+            return;
+        }
+
+        var pFormat = fetchJson('/api/settings/paper-type')
+            .then(function (data) {
+                if (data && data.paper_type) currentPaperType = data.paper_type;
+            })
+            .catch(function () { /* on garde la valeur par defaut */ });
+
+        var pPadding = fetchJson('/api/settings/receipt-padding')
+            .then(function (data) {
+                if (data && data['57mm'] && data['80mm']) receiptPadding = data;
+            })
+            .catch(function () { /* on garde la valeur par defaut */ });
+
+        var pWeight = fetchJson('/api/settings/receipt-font-weight')
+            .then(function (data) {
+                if (data && data['57mm'] && data['80mm']) {
+                    receiptFontWeight = {
+                        '57mm': parseInt(data['57mm'], 10) || 700,
+                        '80mm': parseInt(data['80mm'], 10) || 700
+                    };
+                }
+            })
+            .catch(function () { /* on garde la valeur par defaut */ });
+
+        Promise.all([pFormat, pPadding, pWeight]).then(function () {
+            // Mémorisation : les impressions suivantes n'y touchent plus.
+            settingsLoaded = true;
+            injectDocumentPrintStyles(currentPaperType);
+            if (typeof cb === 'function') cb();
+        });
+    }
+
+    /**
+     * Poids du texte à appliquer pour un format donné.
+     */
+    function getFontWeight(pt) {
+        var w = parseInt(receiptFontWeight[pt], 10);
+        return (w === 400 || w === 500 || w === 600 || w === 700) ? w : 700;
     }
 
     // Formats considérés comme "large" (facture classique horizontale)
@@ -95,6 +215,11 @@
                 '    font-family: ' + bodyFont + ' !important;\n' +
                 '    font-size: ' + bodyFontSize + ' !important;\n' +
                 '  }\n' +
+                // Sur imprimante thermique, l'italique et les textes fins
+                // (gris, small) sont rendus en trame de points : illisibles.
+                // On force donc un style normal et le poids configure.
+                '  .receipt, .receipt * { color: #000 !important; font-style: normal !important; font-weight: ' + getFontWeight(pt) + ' !important; }\n' +
+                '  .receipt-header .store-name, .receipt-total-row.grand-total, .barcode { font-weight: 700 !important; }\n' +
                 '  .page-facture-ticket { padding: 0 !important; min-height: auto !important; }\n' +
                 '  .ticket-wrapper { box-shadow: none !important; max-width: ' + maxWidth + ' !important; border-radius: 0 !important; }\n' +
                 '  .no-print { display: none !important; }\n' +
@@ -107,26 +232,6 @@
         style.type = 'text/css';
         style.appendChild(document.createTextNode(css));
         document.head.appendChild(style);
-    }
-
-    // Charger le format depuis l'API
-    function loadPaperType(cb) {
-        try {
-            fetch(APP_URL + '/api/settings/paper-type', { credentials: 'same-origin' })
-                .then(function (r) { return r.json(); })
-                .then(function (data) {
-                    if (data && data.paper_type) currentPaperType = data.paper_type;
-                    injectDocumentPrintStyles(currentPaperType);
-                    if (typeof cb === 'function') cb(currentPaperType);
-                })
-                .catch(function () {
-                    injectDocumentPrintStyles(currentPaperType);
-                    if (typeof cb === 'function') cb(currentPaperType);
-                });
-        } catch (e) {
-            injectDocumentPrintStyles(currentPaperType);
-            if (typeof cb === 'function') cb(currentPaperType);
-        }
     }
 
     // ──────────────────────────────────────────────────────────────────────────
@@ -719,6 +824,13 @@
         padH = Math.max(0, Math.round(padH * 0.8));
         padV = Math.max(0, Math.round(padV * 0.8));
 
+        // ── Lisibilite sur imprimante thermique ────────────────────────────
+        // Un texte fin (gris, italique) ou de petit corps est restitue en
+        // TRAME DE POINTS par l'imprimante : il parait pale/illisible.
+        // On applique donc le poids configure (defaut : gras) et on
+        // neutralise l'italique, illisible en trame de points.
+        var fontWeight = getFontWeight(pt);
+
         return '\n<style>\n' +
             '@page { margin: 1.5mm 2mm; size: ' + sizeRule + '; }\n' +
             '* { box-sizing: border-box; margin: 0; padding: 0; }\n' +
@@ -730,6 +842,16 @@
                on force donc le texte en noir pur, meme si une couleur est
                definie en style inline (ex: color:#555, #888, #b45309...). */
             '.receipt, .receipt * { color: #000 !important; }\n' +
+            /* Idem pour l'italique : la trame de points rend l'italique
+               illisible sur papier thermique. On le neutralise partout. */
+            '.receipt, .receipt * { font-style: normal !important; }\n' +
+            /* Poids configure (400/500/600/700, defaut 700) : le texte
+               secondaire (gris, small, badge) retrouve de l'epaisseur et
+               redevient lisible sur l'imprimante thermique. */
+            '.receipt, .receipt * { font-weight: ' + fontWeight + ' !important; }\n' +
+            /* On conserve l hierarchie visuelle : les elements deja en gras
+               le restent, et le TOTAL reste le plus visible. */
+            '.receipt-header .store-name, .receipt-total-row.grand-total, .barcode { font-weight: 700 !important; }\n' +
             '.receipt-header { text-align: center; border-bottom: 1px solid #000; padding-bottom: 4px; margin-bottom: 4px; }\n' +
             '.receipt-header .receipt-logo { max-width: 140px; max-height: 70px; margin: 0 auto 4px; display: block; }\n' +
             '.receipt-header .store-name { font-size: 14px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px; }\n' +
@@ -831,25 +953,22 @@
 
     // Impression avec le format configuré (par défaut 80mm)
     window._printReceiptContent = function (content) {
-        loadPaperType(function (paperType) {
-            currentPaperType = paperType;
-            loadReceiptPadding(function () {
-                _runPrint(content, paperType);
-            });
+        loadPrintSettings(function () {
+            _runPrint(content, currentPaperType);
         });
     };
 
     // Impression avec un format choisi à la volée (modal de sélection)
     window._printReceiptContentWithFormat = function (content, paperType) {
         var pt = paperType || currentPaperType || '80mm';
-        loadReceiptPadding(function () {
+        loadPrintSettings(function () {
             _runPrint(content, pt);
         });
     };
 
     // Récupérer le format actuel
     window.getCurrentPaperType = function (cb) {
-        if (typeof cb === 'function') loadPaperType(cb);
+        if (typeof cb === 'function') loadPrintSettings(function () { cb(currentPaperType); });
         return currentPaperType;
     };
 
@@ -863,10 +982,13 @@
         //{ key: 'Legal', label: 'Legal', description: 'Format US Legal', icon: 'description' }
     ];
 
-    // Charger le format au démarrage (best-effort, non bloquant)
+    // Pré-charger les réglages d'impression au démarrage (best-effort).
+    // Si le serveur a injecté `PRINT_SETTINGS`, c'est instantané (0 requête).
+    // Sinon (page sans layout serveur), les 3 requêtes sont lancées en
+    // parallèle et le résultat est mémorisé pour les impressions suivantes.
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () { loadPaperType(); });
+        document.addEventListener('DOMContentLoaded', function () { loadPrintSettings(); });
     } else {
-        loadPaperType();
+        loadPrintSettings();
     }
 })();

@@ -138,6 +138,12 @@ class ReportService
         // Paiements : parsing JSON en PHP
         $rawPayments = $this->reportModel->getPaymentsParsed($shopId, $startDate, $endDate);
         $paymentsByMethod = [];
+        // ⚠️ La remise en points (mode FIDELITE) n'est PAS un encaissement :
+        // c'est une monnaie de règlement interne. La compter dans les
+        // encaissements ferait croire que la caisse contient des Fc qu'elle
+        // n'a pas. On l'EXCLUT de l'agrégat et on la sort à part
+        // (cf. `points_utilises`).
+        $pointsUtilises = 0.0;
         $paymentLabels = [
             'ESPECES' => 'Espèces', 'MOBILEMONEY' => 'Mobile Money',
             'CARTEBANCAIRE' => 'Carte Bancaire', 'VIREMENT' => 'Virement',
@@ -151,6 +157,10 @@ class ReportService
             foreach ($payments as $p) {
                 $typeP = $p['type'] ?? ($p['mode'] ?? 'ESPECES');
                 $amount = floatval($p['amount'] ?? 0);
+                if (strtoupper((string)$typeP) === 'FIDELITE') {
+                    $pointsUtilises += $amount;
+                    continue;
+                }
                 $paymentsByMethod[$typeP] = ($paymentsByMethod[$typeP] ?? 0) + $amount;
             }
         }
@@ -200,6 +210,8 @@ class ReportService
                     'total' => $v,
                 ];
             }, array_keys($paymentsByMethod), $paymentsByMethod),
+            // Fidélité : montant réglé en points (hors encaissements).
+            'points_utilises' => $pointsUtilises,
             'discounts' => $discounts,
             'credit_notes' => $creditNotes,
             'incomplete_sales' => $incompleteSales,

@@ -5441,6 +5441,12 @@ function _printReceiptContent(content) {
                on force donc le texte en noir pur, meme si une couleur est
                definie en style inline (ex: color:#555, #888, #b45309...). */
             .receipt, .receipt * { color: #000 !important; }
+            /* Sur imprimante thermique, l'italique et les textes fins
+               (gris, balises small) sont restitues en trame de points : ils
+               paraissent pale et illisibles. On force donc un style
+               normal et le gras pour tout le ticket. */
+            .receipt, .receipt * { font-style: normal !important; font-weight: 700 !important; }
+            .receipt-header .store-name, .receipt-total-row.grand-total, .barcode { font-weight: 700 !important; }
             /* Ticket ultra-compact : marges/espacements reduits au strict
                minimum pour diviser la longueur du ticket imprime (papier
                thermique). */
