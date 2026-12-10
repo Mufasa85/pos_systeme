@@ -633,6 +633,10 @@ class MobileAuthService
                 'paper_type'          => $this->setting('paper_type', $shop['id'] ?? null, '80mm'),
                 'receipt_padding_80mm' => $this->padding('80mm', $shop['id'] ?? null),
                 'receipt_padding_57mm' => $this->padding('57mm', $shop['id'] ?? null),
+                // Épaisseur du texte du ticket : sur imprimante thermique, un
+                // texte fin est restitue en trame de points (pale, illisible).
+                'receipt_font_weight_80mm' => $this->fontWeight('80mm', $shop['id'] ?? null),
+                'receipt_font_weight_57mm' => $this->fontWeight('57mm', $shop['id'] ?? null),
             ],
         ];
     }
@@ -653,29 +657,26 @@ class MobileAuthService
 
     /**
      * Padding d'impression d'un format de ticket.
+     *
+     * ⚠️ Délégué à `PrintSettingsService` : SOURCE UNIQUE de vérité.
      */
     private function padding(string $format, ?int $shopId): array
     {
-        $defaults = ['h' => 0, 'v' => 1];
+        return (new \App\Services\PrintSettingsService())->padding($format, $shopId);
+    }
 
-        try {
-            $raw = (new \App\Models\Settings())->get('receipt_padding_' . $format, $shopId);
-        } catch (\Throwable $e) {
-            return $defaults;
-        }
-
-        if (!$raw) {
-            return $defaults;
-        }
-
-        $decoded = json_decode((string)$raw, true);
-        if (!is_array($decoded) || !isset($decoded['h'], $decoded['v'])) {
-            return $defaults;
-        }
-
-        return [
-            'h' => (float)$decoded['h'],
-            'v' => (float)$decoded['v'],
-        ];
+    /**
+     * Épaisseur du texte d'un format de ticket.
+     *
+     * Valeurs acceptées : 400, 500, 600, 700. Défaut : 700 (gras) — le mode
+     * le plus lisible sur imprimante thermique (le texte fin y est rendu en
+     * trame de points, donc pâle et difficile à lire).
+     *
+     * ⚠️ Délégué à `PrintSettingsService` : SOURCE UNIQUE de vérité, pour que
+     *    l'app mobile et le POS web affichent le MÊME ticket.
+     */
+    private function fontWeight(string $format, ?int $shopId): int
+    {
+        return (new \App\Services\PrintSettingsService())->fontWeight($format, $shopId);
     }
 }
