@@ -384,6 +384,28 @@
                   Ce réglage est enregistré séparément pour 57mm et 80mm et sera appliqué au prochain enregistrement.
                 </p>
               </div>
+
+              <div id="receipt-font-weight-section" style="margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid var(--border); display: none;">
+                <label style="margin-bottom: 0.5rem; display: block;">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align: middle; margin-right: 4px;">
+                    <path d="M6 4h8a4 4 0 0 1 0 8H6z"></path>
+                    <path d="M6 12h9a4 4 0 0 1 0 8H6z"></path>
+                  </svg>
+                  Épaisseur du texte (<span id="receipt-font-weight-format-label">80mm</span>)
+                </label>
+                <p style="font-size: 0.75rem; color: var(--muted); margin-bottom: 0.75rem;">
+                  Sur imprimante thermique, un texte fin ou gris est imprimé en trame de points et devient difficile à lire. Augmentez l'épaisseur pour rendre les mentions secondaires (adresse, client, TVA, paiement) parfaitement lisibles.
+                </p>
+                <select id="receipt-font-weight" style="width: 100%; padding: 0.625rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font-size: 0.95rem;">
+                  <option value="400">Normal (400) — rendu le plus fin</option>
+                  <option value="500">Moyen (500)</option>
+                  <option value="600">Semi-gras (600)</option>
+                  <option value="700">Gras (700) — recommandé pour les imprimantes thermiques</option>
+                </select>
+                <p style="font-size: 0.7rem; color: var(--muted); margin-top: 0.5rem;">
+                  Ce réglage est enregistré séparément pour 57mm et 80mm et sera appliqué au prochain enregistrement.
+                </p>
+              </div>
             </div>
           </div>
 
@@ -976,6 +998,9 @@
 
           const isTicket = sel.value === '57mm' || sel.value === '80mm';
           section.style.display = isTicket ? 'block' : 'none';
+
+          toggleReceiptFontWeightSection();
+
           if (!isTicket) return;
 
           if (label) label.textContent = sel.value;
@@ -987,6 +1012,35 @@
           const vInput = document.getElementById('receipt-padding-v');
           if (hInput) hInput.value = pad.h;
           if (vInput) vInput.value = pad.v;
+        }
+
+        // Cache de l'epaisseur du texte du ticket (par format).
+        // 400 / 500 / 600 / 700 — defaut 700 (gras) : le mode le plus
+        // lisible sur imprimante thermique (le texte fin y est restitue
+        // en trame de points, donc pale et difficile a lire).
+        let receiptFontWeightCache = {
+          '57mm': 700,
+          '80mm': 700
+        };
+
+        // Afficher/masquer la section « Épaisseur du texte » et pré-remplir
+        // le select avec la valeur du format courant.
+        function toggleReceiptFontWeightSection() {
+          const sel = document.getElementById('paper-type');
+          const section = document.getElementById('receipt-font-weight-section');
+          const label = document.getElementById('receipt-font-weight-format-label');
+          const input = document.getElementById('receipt-font-weight');
+          if (!sel || !section) return;
+
+          const isTicket = sel.value === '57mm' || sel.value === '80mm';
+          section.style.display = isTicket ? 'block' : 'none';
+          if (!isTicket) return;
+
+          if (label) label.textContent = sel.value;
+          if (input) {
+            const weight = parseInt(receiptFontWeightCache[sel.value], 10) || 700;
+            input.value = String(weight);
+          }
         }
 
         // Charger les paddings configurés pour 57mm et 80mm
@@ -1033,6 +1087,57 @@
             return await res.json();
           } catch (e) {
             console.error('Erreur sauvegarde receipt-padding:', e);
+            return {
+              success: false,
+              error: 'Erreur réseau'
+            };
+          }
+        }
+
+        // Charger l'epaisseur du texte configuree pour 57mm et 80mm
+        async function loadReceiptFontWeightSettings() {
+          try {
+            const res = await fetch(APP_URL + '/api/settings/receipt-font-weight');
+            const data = await res.json();
+            if (data && data['57mm'] && data['80mm']) {
+              receiptFontWeightCache = {
+                '57mm': parseInt(data['57mm'], 10) || 700,
+                '80mm': parseInt(data['80mm'], 10) || 700
+              };
+            }
+          } catch (e) {
+            console.error('Erreur chargement receipt-font-weight:', e);
+          }
+          toggleReceiptFontWeightSection();
+        }
+
+        // Sauvegarder l'epaisseur du texte du format actuellement selectionne
+        async function saveReceiptFontWeightIfNeeded() {
+          const sel = document.getElementById('paper-type');
+          if (!sel) return {
+            success: true
+          };
+          if (sel.value !== '57mm' && sel.value !== '80mm') return {
+            success: true
+          };
+
+          const input = document.getElementById('receipt-font-weight');
+          const fontWeight = parseInt(input ? input.value : '700', 10) || 700;
+
+          try {
+            const res = await fetch(APP_URL + '/api/settings/receipt-font-weight', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json'
+              },
+              body: JSON.stringify({
+                paper_type: sel.value,
+                font_weight: fontWeight
+              })
+            });
+            return await res.json();
+          } catch (e) {
+            console.error('Erreur sauvegarde receipt-font-weight:', e);
             return {
               success: false,
               error: 'Erreur réseau'
@@ -1133,7 +1238,20 @@
               };
             }
 
-            if (data.success && paperData.success && paddingData.success) {
+            const fontWeightData = await saveReceiptFontWeightIfNeeded();
+            if (fontWeightData && fontWeightData.success && fontWeightData.paper_type) {
+              receiptFontWeightCache[fontWeightData.paper_type] = parseInt(fontWeightData.font_weight, 10) || 700;
+            }
+
+            // Synchroniser la constante injectée par le serveur : le réglage
+            // s'applique ainsi IMMÉDIATEMENT, sans recharger la page.
+            if (typeof PRINT_SETTINGS !== 'undefined' && PRINT_SETTINGS) {
+              PRINT_SETTINGS.paperType = paperType;
+              PRINT_SETTINGS.receiptPadding = receiptPaddingCache;
+              PRINT_SETTINGS.receiptFontWeight = receiptFontWeightCache;
+            }
+
+            if (data.success && paperData.success && paddingData.success && fontWeightData.success) {
               if (status) {
                 status.textContent = '✓ Enregistré';
                 status.style.color = '#16A34A';
@@ -1350,7 +1468,7 @@
 
         // Charger au démarrage
         loadSettings();
-        loadReceiptPaddingSettings().then(loadPaperType);
+        loadReceiptPaddingSettings().then(() => loadReceiptFontWeightSettings()).then(loadPaperType);
       </script>
 
       <!-- Modal Type de service -->

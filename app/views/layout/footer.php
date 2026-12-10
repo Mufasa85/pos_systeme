@@ -1321,9 +1321,12 @@
          défini par app.js / header.php → doit être chargé APRÈS app.js. -->
     <script src="/assets/js/caisse-brouillons.js?v=1.0.1999"></script>
     <script src="/assets/js/recharges.js?v=1.0.1199999991"></script>
-    <script src="/assets/js/paper-type.js?v=1.0.59999999"></script>
+    <script src="/assets/js/paper-type.js?v=1.0.70000000"></script>
     <script src="/assets/js/rapports.js?v=1.0.3199999"></script>
     <script src="/assets/js/product-excel.js?v=1.0.20999900"></script>
+    <!-- Import de clients + points de fidelite (Excel) : utilise `APP_URL`
+         (defini par app.js) → doit etre charge APRES app.js. -->
+    <script src="/assets/js/fidelite-import.js?v=1.0.2"></script>
 
     </body>
 

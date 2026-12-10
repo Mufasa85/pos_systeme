@@ -43,7 +43,7 @@
   <meta name="msapplication-TileColor" content="#1a1e64">
   <meta name="msapplication-config" content="/assets/img/browserconfig.xml">
 
-  <link rel="stylesheet" href="/assets/css/styles.css?v=101001">
+  <link rel="stylesheet" href="/assets/css/styles.css?v=101002">
   <link rel="stylesheet" href="/assets/css/mobile-caisse.css?v=100999">
   <?php if (($page ?? '') === 'payroll'): ?>
     <link rel="stylesheet" href="/assets/css/payroll.css?v=1999">
@@ -102,6 +102,31 @@
 
                             return array_merge($apiFlags, ['extras' => $extrasAllowed]);
                           })()) ?>;
+
+        // ── Réglages d'impression du ticket (résolus CÔTÉ SERVEUR) ─────────
+        // Injectés dans le HTML pour que l'impression n'ait AUCUNE requête
+        // supplémentaire à faire (chemin critique : le caissier attend).
+        //
+        // `paperType`         : format de papier (80mm / 57mm / A4 / ...)
+        // `receiptFontWeight` : épaisseur du texte du ticket (400/500/600/700)
+        //                       Sur imprimante thermique, un texte fin est
+        //                       rendu en trame de points (pâle, illisible).
+        // `receiptPadding`    : espacement des articles, en mm, par format.
+        //
+        // ⚠️ Ces valeurs sont lues par `paper-type.js` AVANT tout fetch : le
+        //    cache local est ainsi déjà rempli, et l'API ne sert plus que de
+        //    repli pour les pages sans layout serveur (`/facture-client`).
+        const PRINT_SETTINGS = <?= json_encode([
+            'paperType'         => $paperType ?? '80mm',
+            'receiptFontWeight' => $receiptFontWeight ?? [
+                '57mm' => 700,
+                '80mm' => 700,
+            ],
+            'receiptPadding'    => $receiptPadding ?? [
+                '57mm' => ['h' => 0, 'v' => 1],
+                '80mm' => ['h' => 0, 'v' => 1],
+            ],
+        ], JSON_UNESCAPED_SLASHES) ?>;
   </script>
 
   <!-- Réhydratation : poll le statut actif du shop côté serveur.

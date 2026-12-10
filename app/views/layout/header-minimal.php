@@ -2,7 +2,19 @@
 if (!isset($settingsModel)) {
     $settingsModel = new \App\Models\Settings();
 }
-$paperType = $settingsModel->get('paper_type') ?: '80mm';
+
+// ── Réglages d'impression (résolus CÔTÉ SERVEUR) ──────────────────────────
+// On passe par le service : c'est la SOURCE UNIQUE de vérité (même code que
+// `PageController::render()` et que l'API), donc la page publique `/facture/<id>`
+// et la caisse ne peuvent pas diverger.
+//
+// ⚠️ Cette page est PUBLIQUE (aucune session fiable) : on lit le réglage
+//    GLOBAL (shop_id IS NULL), avec repli sur la valeur par défaut.
+$printSettingsService = new \App\Services\PrintSettingsService();
+$printSettings = $printSettingsService->all(null);
+$paperType = $printSettings['paperType'];
+$receiptFontWeightByFormat = $printSettings['receiptFontWeight'];
+$receiptPaddingByFormat = $printSettings['receiptPadding'];
 
 // Configuration selon le type de papier
 $sizeRule = '80mm auto';
@@ -47,6 +59,13 @@ switch ($paperType) {
         break;
 }
 $screenMaxWidth = ($paperType === 'A4' || $paperType === 'A5' || $paperType === 'Letter' || $paperType === 'Legal') ? '800px' : '420px';
+
+// ── Épaisseur du texte du ticket (57mm / 80mm) ────────────────────────────
+// Sur imprimante thermique, un texte fin (gris, italique, corps < 10px) est
+// restitue en TRAME DE POINTS : il parait pale et illisible. On permet donc
+// de renforcer le corps du texte du ticket, par format.
+// Valeurs : 400 / 500 / 600 / 700 — defaut : 700 (gras).
+$receiptFontWeight = $receiptFontWeightByFormat[$paperType] ?? 700;
 ?>
 <!DOCTYPE html>
 <html lang="fr">
@@ -55,7 +74,7 @@ $screenMaxWidth = ($paperType === 'A4' || $paperType === 'A5' || $paperType === 
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Ticket de caisse - <?= htmlspecialchars($storeInfo['name'] ?? 'Mon Magasin') ?></title>
-    <link rel="stylesheet" href="/assets/css/styles.css?v=199">
+    <link rel="stylesheet" href="/assets/css/styles.css?v=200">
     <link rel="stylesheet" href="/assets/css/mobile-caisse.css?v=199">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -68,6 +87,16 @@ $screenMaxWidth = ($paperType === 'A4' || $paperType === 'A5' || $paperType === 
                                     'fullName' => $_SESSION['nom_complet'] ?? '',
                                     'role' => $_SESSION['role'] ?? 'vendeur',
                                 ]) ?>;
+
+        // ── Réglages d'impression du ticket (résolus CÔTÉ SERVEUR) ─────────
+        // Injectés dans le HTML pour que l'impression n'ait AUCUNE requête
+        // supplémentaire à faire (chemin critique : le caissier attend).
+        // Même source de vérité que la caisse (`PrintSettingsService`).
+        const PRINT_SETTINGS = <?= json_encode([
+            'paperType'         => $paperType,
+            'receiptFontWeight' => $receiptFontWeightByFormat,
+            'receiptPadding'    => $receiptPaddingByFormat,
+        ], JSON_UNESCAPED_SLASHES) ?>;
     </script>
     <style>
         /* Minimal styles for ticket page - hide all navigation */
@@ -357,6 +386,24 @@ $screenMaxWidth = ($paperType === 'A4' || $paperType === 'A5' || $paperType === 
 
             .no-print {
                 display: none !important;
+            }
+
+            /* Sur imprimante thermique (57mm / 80mm), un texte fin ou
+               italique est restitue en trame de points : il parait pale
+               et illisible. On force donc un style normal et le gras sur
+               tout le ticket (le reglage par format, applique par
+               paper-type.js, vient affiner ce choix). */
+            .receipt,
+            .receipt * {
+                color: #000 !important;
+                font-style: normal !important;
+                font-weight: <?= $receiptFontWeight ?> !important;
+            }
+
+            .receipt-header .store-name,
+            .receipt-total-row.grand-total,
+            .receipt-footer .barcode {
+                font-weight: 700 !important;
             }
 
             @page {

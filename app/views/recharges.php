@@ -6,7 +6,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title id="page-title-base">Caisse - <?= htmlspecialchars($storeName ?? 'Mon Magasin') ?></title>
-  <link rel="stylesheet" href="./assets/css/styles.css?v=208">
+  <link rel="stylesheet" href="./assets/css/styles.css?v=209">
   <link rel="stylesheet" href="./assets/css/mobile-caisse.css?v=209">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="./assets/css/recharges.css?v=7">
