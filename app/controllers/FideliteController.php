@@ -171,6 +171,153 @@ class FideliteController extends Controller
     }
 
     /**
+     * GET /api/fidelite/tracabilite
+     *
+     * TRACABILITE des points de fidelite : « quel vendeur a encaisse quels
+     * points pour quel client ».
+     *
+     * Filtres (query) :
+     *   - vendeur    : nom du vendeur (le nom FIGE dans le mouvement)
+     *   - boutique  : id de la boutique
+     *   - du / au   : periode sur `created_at`
+     *   - type      : gain|utilisation|annulation_gain|annulation_utilisation|expiration|ajustement
+     *   - vue       : chronologique (defaut) | vendeur | client
+     *   - limit / offset : pagination
+     *
+     * ⚠️ Accès ADMINISTRATEUR : le solde de fidelité est un PASSIF
+     *    commercial. Un caissier n'a pas à voir la performance des autres
+     *    vendeurs.
+     *
+     * @return void
+     */
+    public function tracabilite(): void
+    {
+        header('Content-Type: application/json');
+
+        if (!$this->requireAdmin()) {
+            return;
+        }
+
+        $filtres = $this->filtresTracabilite();
+
+        $limit  = min(1000, max(1, (int) ($_GET['limit'] ?? 200)));
+        $offset = max(0, (int) ($_GET['offset'] ?? 0));
+
+        $vue = (string) ($_GET['vue'] ?? 'chronologique');
+
+        switch ($vue) {
+            case 'vendeur':
+                $data = $this->fidelite->getTracabiliteParVendeur($filtres);
+                break;
+
+            case 'client':
+                $data = $this->fidelite->getTracabiliteParClient($filtres);
+                break;
+
+            default:
+                $data = $this->fidelite->getTracabilite($filtres, $limit, $offset);
+                break;
+        }
+
+        $this->json([
+            'success'   => true,
+            'vue'       => in_array($vue, ['vendeur', 'client'], true) ? $vue : 'chronologique',
+            'filtres'   => $filtres,
+            'donnees'   => $data,
+            'total'     => $this->fidelite->countTracabilite($filtres),
+            'vendeurs'  => $this->fidelite->getVendeursTracabilite($filtres),
+            'limit'     => $limit,
+            'offset'    => $offset,
+        ]);
+    }
+
+    /**
+     * GET /api/fidelite/tracabilite/export
+     *
+     * Export CSV de la vue chronologique : les MEMES colonnes que le
+     * rapport a l'ecran (comptable : il doit pouvoir retraiter le fichier).
+     *
+     * @return void
+     */
+    public function exportTracabilite(): void
+    {
+        if (!$this->requireAdmin()) {
+            return;
+        }
+
+        $filtres = $this->filtresTracabilite();
+
+        // L'export ne pagine pas : on exporte TOUT ce qui correspond aux
+        // filtres (c'est le but d'un export comptable).
+        $rows = $this->fidelite->getTracabilite($filtres, 100000, 0);
+
+        $nomFichier = 'tracabilite_fidelite_' . date('Ymd_His') . '.csv';
+
+        header('Content-Type: text/csv; charset=utf-8');
+        header('Content-Disposition: attachment; filename="' . $nomFichier . '"');
+
+        $out = fopen('php://output', 'w');
+        fprintf($out, chr(0xEF) . chr(0xBB) . chr(0xBF)); // BOM UTF-8
+        fputs($out, "sep=;\n");
+
+        fputcsv($out, [
+            'Date', 'Vendeur', 'Code vendeur', 'Boutique', 'Client', 'Telephone',
+            'Carte', 'Type', 'Points', 'Solde apres', 'Valeur (Fc)', 'N° facture', 'Motif',
+        ], ';');
+
+        foreach ($rows as $r) {
+            fputcsv($out, [
+                date('d/m/Y H:i', strtotime((string) $r['created_at'])),
+                $r['vendeur_nom'],
+                $r['vendeur_code'],
+                $r['shop_nom'] ?? '',
+                $r['nom_client'] ?? '',
+                $r['client_numero'] ?? '',
+                $r['code_client'] ?? '',
+                $r['type'],
+                (int) $r['points'],
+                (int) $r['solde_apres'],
+                number_format((float) $r['valeur_fc'], 2, '.', ''),
+                $r['numero_facture'] ?? '',
+                $r['motif'] ?? '',
+            ], ';');
+        }
+
+        fclose($out);
+    }
+
+    /**
+     * Filtres de tracabilite, normalises.
+     *
+     * ⚠️ Le filtre VENDEUR porte sur le nom FIGE (`vendeur_nom`), pas sur
+     *    `user_id` : il doit continuer a fonctionner apres la suppression
+     *    d'un vendeur.
+     *
+     * @return array
+     */
+    private function filtresTracabilite(): array
+    {
+        $vendeur = trim((string) ($_GET['vendeur'] ?? ''));
+        $boutique = (int) ($_GET['boutique'] ?? 0);
+        $du = trim((string) ($_GET['du'] ?? ''));
+        $au = trim((string) ($_GET['au'] ?? ''));
+        $type = trim((string) ($_GET['type'] ?? ''));
+
+        $typesValides = [
+            'gain', 'utilisation', 'annulation_gain',
+            'annulation_utilisation', 'expiration', 'ajustement',
+        ];
+
+        return [
+            'vendeur'  => $vendeur !== '' ? $vendeur : null,
+            'boutique' => $boutique > 0 ? $boutique : null,
+            'du'       => $du !== '' ? $du : null,
+            'au'       => $au !== '' ? $au : null,
+            'type'     => in_array($type, $typesValides, true) ? $type : null,
+        ];
+    }
+
+    /**
      * GET /api/fidelite/client/[i:id]/mouvements
      *
      * Historique des mouvements de points d'un client.
