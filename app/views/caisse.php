@@ -1029,8 +1029,35 @@ $showHotelExtras = !empty($shopHasExtrasAccess);
         </div>
 
         <!-- ── Liste des brouillons existants ───────────────────── -->
-        <div style="font-size: 0.72rem; font-weight: 600; color: var(--muted, #64748b); margin-bottom: 0.4rem;">
-          Paniers enregistrés
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;margin-bottom:0.4rem;flex-wrap:wrap;">
+          <div style="font-size:0.72rem;font-weight:600;color:var(--muted,#64748b);">
+            Paniers enregistrés
+          </div>
+          <!-- ⚠️ FILTRE DE PÉRIODE : par défaut, seuls les brouillons des
+               2 DERNIERS JOURS sont listés. Un caissier retrouve son
+               panier du jour ou de la veille ; les vieux brouillons
+               (la purge automatique ne passe qu'à 30 jours) resteraient
+               sinon hors de vue.
+
+               Le filtre est appliqué CÔTÉ SERVEUR (`?depuis_jours=`) :
+               filtrer dans le navigateur tronquerait la liste sans
+               prévenir, et le total affiché mentirait.
+
+               `0` = tous les brouillons (sans filtre). -->
+          <div style="display:flex;align-items:center;gap:0.5rem;">
+            <label for="brouillon-periode" style="font-size:0.72rem;color:var(--muted,#64748b);">
+              Afficher
+            </label>
+            <select id="brouillon-periode"
+                    style="padding:0.3rem 0.5rem;font-size:0.75rem;border:1px solid var(--border,#e2e8f0);border-radius:6px;background:var(--card,#fff);color:var(--foreground,#1a1a2e);">
+              <option value="0">tous</option>
+              <option value="1">aujourd'hui</option>
+              <option value="2" selected>2 derniers jours</option>
+              <option value="7">7 derniers jours</option>
+              <option value="30">30 derniers jours</option>
+            </select>
+            <span id="brouillon-compteur" style="font-size:0.72rem;color:var(--muted,#64748b);"></span>
+          </div>
         </div>
         <div id="brouillon-list" style="max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.5rem;">
           <!-- Liste injectée par JS (openBrouillonModal) -->
