@@ -164,26 +164,38 @@ class SaleController extends Controller
         }
 
         if ($cleDgi !== '') {
+            // ⚠️ CONFLIT DE CLÉ DGI — À TESTER EN PREMIER (2026-12-12).
+            //
+            //    La clé DGI (`dgi_invoice_number`) est la clé que l'AUTORITÉ
+            //    FISCALE a mémorisée. Deux ventes qui la portent sont
+            //    introuvables l'une de l'autre côté autorité (cf.
+            //    `DgiSyncService::findSaleByDgiKey`), et l'index UNIQUE
+            //    `uk_ventes_dgi_invoice_number` la refuse (erreur 1062).
+            //
+            //    On ne peut pas la changer (la facture deviendrait
+            //    introuvable côté autorité) ni la réutiliser (le ticket
+            //    imprimé mentirait). On REFUSE donc la vente explicitement :
+            //    un opérateur doit trancher.
+            //
+            //    ⚠️ ON TESTE LA CLÉ DGI, PAS LE NUMÉRO DE FACTURE.
+            //
+            //    Une vente peut porter une clé DGI DIFFÉRENTE de son numéro
+            //    de facture (divergence historique). Tester `numero_facture`
+            //    laissait donc passer le doublon : c'est l'origine de
+            //    l'erreur 1062 signalée sur
+            //    `uk_ventes_dgi_invoice_number`.
+            if ($sequence->cleDgiExiste($cleDgi)) {
+                error_log('[facturation] conflit : cle DGI deja portee par une autre vente : ' . $cleDgi);
+                throw new \App\Exceptions\FactureNumberConflictException($cleDgi);
+            }
+
             if ($sequence->valider($cleDgi)) {
                 // Cas nominal : la clé DGI est bien formée et libre.
                 // Elle devient le numéro de facture ⇒ identité parfaite.
                 return $cleDgi;
             }
 
-            // ⚠️ La clé DGI n'est PAS exploitable comme numéro de facture.
-            //
-            //    Si elle est DÉJÀ PRISE, on est face à un vrai conflit :
-            //    la DGI a mémorisé cette clé pour une AUTRE vente. On ne
-            //    peut pas la changer (la facture DGI deviendrait
-            //    introuvable) ni la réutiliser (l'UNIQUE la refuse, et le
-            //    ticket imprimé mentirait). On REFUSE donc la vente
-            //    explicitement : un opérateur doit trancher.
-            if ($sequence->numeroExiste($cleDgi)) {
-                error_log('[facturation] conflit : cle DGI deja portee par une autre vente : ' . $cleDgi);
-                throw new \App\Exceptions\FactureNumberConflictException($cleDgi);
-            }
-
-            // Mal formée mais libre : on ne l'écrit PAS dans
+            // Mal formée mais LIBRE : on ne l'écrit PAS dans
             // `ventes.numero_facture` (qui doit toujours respecter le
             // format `AAAA/xxxxxxxx` — cf. InvoiceNumberingTest). On
             // réserve un numéro conforme et on journalise : la clé DGI
@@ -581,12 +593,39 @@ class SaleController extends Controller
 
             $pointsUtilises = 0;
             $compteFidelite = null;
-            // HT de COMMERCE : le HT de la facture moins la Taxe Spécifique
-            // (qui est une taxe collectée pour l'État, pas du commerce). La TS
-            // est unitaire par ligne, cf. la formule existante dans
-            // Report::tsTotaleSql(). On la calcule sur le PAYLOAD (la source
-            // des lignes de détail : le backend snapshotte ces valeurs).
-            $htCommerce = (float) $saleSousTotalHt - $this->tsTotaleArticles($data['articles']);
+
+            // ── La base du plafond : le HT de la FACTURE (TS incluse) ─────
+            //
+            // ⚠️ On prend le HT **TRANSMIS PAR LA CAISSE**
+            //    (`$data['sous_total_ht']`), et NON le `$saleSousTotalHt`
+            //    qui peut être dérivé de la réponse DGI (`total − vtotal`).
+            //
+            //    Pourquoi : le plafond doit reposer sur l'UNIQUE montant que
+            //    les deux côtés partagent. La caisse plafonne sur
+            //    `posCart.currentTotals.sous_total_ht` (son HT local, TS
+            //    comprise) et l'affiche tel quel dans « Maximum
+            //    utilisable : N points ». Si le serveur plafonne sur une
+            //    autre base — DGI ou HT de commerce — l'écran ment et la
+            //    vente est refusée en 422 (`fidelite_incoherente`) alors que
+            //    le caissier n'a rien saisi de faux.
+            //
+            //    BUG FIX 2026-12-11 : le plafond était calculé sur le HT de
+            //    COMMERCE (HT de la facture − TS). Sur une vente portant une
+            //    Taxe Spécifique, la caisse annonçait 186 points et le
+            //    serveur n'en acceptait que 160. En production : « maximum
+            //    autorise 58 points ».
+            //
+            //    Aucune vérification DGI n'intervient ici : la réponse DGI
+            //    ventile la facture (TTC = HT + TS + TVA) et ne porte pas la
+            //    même base que le HT local de la caisse.
+            //
+            //    Le HT de COMMERCE (base du GAIN — on ne fait pas gagner de
+            //    points sur une taxe) reste obtenu en retirant la TS.
+            $htPlafond = (float) ($data['sous_total_ht'] ?? $saleSousTotalHt);
+
+            // HT de COMMERCE : on retire la TS (cf. `tsTotaleArticles`, la
+            // même formule que `Report::tsTotaleSql()`).
+            $htCommerce = $htPlafond - $this->tsTotaleArticles($data['articles']);
 
             if ($fideliteExigible) {
                 $compteFidelite = $fidelite->getOrCreateCompte((int) $clientId);
@@ -594,7 +633,10 @@ class SaleController extends Controller
 
                 $calcul = $fideliteService->calculerUtilisation([
                     'solde'           => $solde,
+                    // Base du GAIN : HT de commerce (TS retirée).
                     'ht'              => $htCommerce,
+                    // Base du PLAFOND : HT de la FACTURE (TS incluse).
+                    'ht_plafond'      => $htPlafond,
                     'points_demandes' => $pointsDemandes,
                     'seuil'           => $fideliteParams['seuil'],
                     'valeur_point'    => $fideliteParams['valeur_point'],
@@ -1275,17 +1317,75 @@ class SaleController extends Controller
 
     // ── Archives ─────────────────────────────────────────────────
 
+    /**
+     * ARCHIVES — page paginée des ventes archivées (ventes > 3 mois).
+     *
+     * ⚠️ AVANT, cet endpoint renvoyait 100 lignes en UN SEUL coup et la
+     *    liste s'arrêtait là : les archives au-delà de la 100e ligne étaient
+     *    INVISIBLES (troncature silencieuse). Il renvoie maintenant une
+     *    page + la borne de la page suivante (keyset).
+     *
+     * ⚠️ `ventes_archive.date` est NULLable : la comparaison du keyset est
+     *    NULL-safe (`<=>`), sinon les lignes NULL seraient sautées
+     *    silencieusement.
+     *
+     * ⚠️ Le COUNT est calculé sur le FILTRE SEUL (jamais avec la borne) :
+     *    sinon le total annoncé change à chaque page.
+     */
     public function archives()
     {
         if (!$this->requireAdmin()) {
             return;
         }
 
-        $shopId = $this->isSuperAdmin() ? ($_GET['shop_id'] ?? null) : $this->getShopId();
-        $saleModel = new Sale();
-        $archives = $saleModel->searchArchive($shopId, 100, 0);
+        // ⚠️ Le super_admin n'a PAS de boutique en session : sans filtre,
+        //    il voit TOUTES les boutiques. `(int) null` valant 0, un cast
+        //    direct produirait `shop_id = 0` (aucune ligne).
+        $shopId = null;
+        if ($this->isSuperAdmin()) {
+            if (isset($_GET['shop_id']) && $_GET['shop_id'] !== '' && $_GET['shop_id'] !== 'all') {
+                $shopId = (int) $_GET['shop_id'];
+            }
+        } else {
+            $shopId = $this->getShopId();
+        }
 
-        $this->json(['data' => $archives]);
+        $limit = max(1, min(200, (int) ($_GET['limit'] ?? 50)));
+
+        // La borne du keyset (tri descendant : on garde les lignes
+        // ANTERIEURES à la borne).
+        $cursorDate = null;
+        $cursorId   = null;
+        if (!empty($_GET['cursor_date']) && isset($_GET['cursor_id'])) {
+            $cursorDate = $this->sanitaze(trim((string) $_GET['cursor_date']));
+            $cursorId   = (int) $_GET['cursor_id'];
+            if ($cursorDate === '' || $cursorId <= 0) {
+                $cursorDate = null;
+                $cursorId   = null;
+            }
+        }
+
+        $saleModel = new Sale();
+        $page = $saleModel->searchArchivePage($shopId, $limit, $cursorDate, $cursorId);
+
+        // La borne de la page suivante.
+        $next = null;
+        if (!empty($page['rows'])) {
+            $last = end($page['rows']);
+            $next = [
+                'date' => $last['date'],
+                'id'   => (int) $last['id'],
+            ];
+        }
+
+        $this->json([
+            'data'     => $page['rows'],
+            'rows'     => $page['rows'],
+            'total'    => $page['total'],
+            'limit'    => $page['limit'],
+            'next'     => $next,
+            'has_more' => count($page['rows']) >= $page['limit'],
+        ]);
     }
 
     // ── Rapport de clôture ──────────────────────────────────────
@@ -1402,13 +1502,42 @@ class SaleController extends Controller
 
         $from = $_GET['from'] ?? date('Y-m-01');
         $to = $_GET['to'] ?? date('Y-m-d');
-        $shopId = $this->isSuperAdmin() ? ($_GET['shop_id'] ?? null) : $this->getShopId();
 
-        $where = 'WHERE DATE(v.date) BETWEEN ? AND ?';
-        $params = [$from, $to];
-        if ($shopId) {
+        // ⚠️ Le super_admin n'a PAS de boutique en session : sans filtre,
+        //    il exporte TOUTES les boutiques. `(int) null` valant 0, un
+        //    cast direct produirait `shop_id = 0` (aucune ligne) : il
+        //    faut tester l'ABSENCE de filtre avant de caster.
+        $shopId = null;
+        if ($this->isSuperAdmin()) {
+            if (isset($_GET['shop_id']) && $_GET['shop_id'] !== '' && $_GET['shop_id'] !== 'all') {
+                $shopId = (int) $_GET['shop_id'];
+            }
+        } else {
+            $shopId = $this->getShopId();
+        }
+
+        // ⚠️ PLAGE SARGABLE et non `DATE(v.date) BETWEEN ? AND ?` : la
+        //    fonction sur la colonne empêche l'usage de l'index
+        //    (mesuré : 33 ms contre 0,5 ms sur la plage). La borne haute
+        //    est EXCLUSIVE : une vente du 10/12 à 23 h ne doit pas être
+        //    exclue par `date < 10/12 00:00:00`.
+        $where = 'WHERE v.date >= ? AND v.date < ?';
+        $params = [
+            $from . ' 00:00:00',
+            date('Y-m-d', strtotime($to . ' +1 day')) . ' 00:00:00',
+        ];
+        if ($shopId !== null) {
             $where .= ' AND v.shop_id = ?';
             $params[] = $shopId;
+        }
+
+        // Filtre vendeur (transmis par la page historique).
+        $vendeurId = isset($_GET['vendeur_id']) && (int) $_GET['vendeur_id'] > 0
+            ? (int) $_GET['vendeur_id']
+            : null;
+        if ($vendeurId !== null) {
+            $where .= ' AND v.vendeur_id = ?';
+            $params[] = $vendeurId;
         }
 
         $db = \App\Core\Database::getInstance();
