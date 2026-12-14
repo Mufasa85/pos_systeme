@@ -33,6 +33,66 @@
     let currentBrouillonId = 0;
 
     /**
+     * Période affichée par le filtre (« les N derniers jours »).
+     *
+     * ⚠️ 0 = TOUS les brouillons (pas de filtre). La valeur par défaut (2
+     *    jours) est appliquée CÔTÉ SERVEUR quand le paramètre est absent :
+     *    le JS envoie toujours la valeur courante, donc les deux sont
+     *    cohérents.
+     */
+    const BROUILLON_PERIODE_DEFAUT = 2;
+
+    function getBrouillonPeriode() {
+        const select = document.getElementById('brouillon-periode');
+        if (select) {
+            const v = parseInt(select.value, 10);
+            if (!isNaN(v)) return v;
+        }
+        return BROUILLON_PERIODE_DEFAUT;
+    }
+
+    function setBrouillonPeriode(jours) {
+        const select = document.getElementById('brouillon-periode');
+        if (select) select.value = String(jours);
+    }
+
+    /**
+     * Met à jour le compteur affiché à côté du filtre.
+     *
+     * ⚠️ Le compteur ne montre que le nombre AFFICHÉ : on ne sait pas
+     *    combien de brouillons existent au-delà de la période (le serveur
+     *    ne renvoie que la page filtrée). On ne prétend donc pas « 3 sur 12 »
+     *    — ce serait un chiffre faux.
+     */
+    function majCompteurBrouillons(nombre) {
+        const el = document.getElementById('brouillon-compteur');
+        if (!el) return;
+        const periode = getBrouillonPeriode();
+        if (nombre === 0) {
+            el.textContent = '';
+            return;
+        }
+        el.textContent = periode === 0
+            ? nombre + ' brouillon' + (nombre > 1 ? 's' : '')
+            : nombre + ' sur les ' + periode + ' derniers jours';
+    }
+
+    /**
+     * Branche le filtre de période : un changement recharge la liste.
+     */
+    function initBrouillonFiltre() {
+        const select = document.getElementById('brouillon-periode');
+        if (!select || select.dataset.branche) return;
+        select.dataset.branche = '1';
+
+        select.addEventListener('change', () => {
+            renderBrouillonList();
+            // Le badge suit le même filtre : il doit être recalculé aussi.
+            refreshBrouillonBadge();
+        });
+    }
+
+    /**
      * Ouvre le modal des brouillons et charge la liste.
      */
     async function openBrouillonModal() {
@@ -55,6 +115,10 @@
         modal.classList.add('active');
         modal.style.display = 'flex';
 
+        // Le filtre de période doit être branché AVANT le premier chargement,
+        // sinon la liste se charge avec la valeur par défaut du serveur.
+        initBrouillonFiltre();
+
         await renderBrouillonList();
     }
 
@@ -71,6 +135,11 @@
 
     /**
      * Charge et affiche la liste des brouillons de la boutique.
+     *
+     * ⚠️ Le filtre « les N derniers jours » est appliqué CÔTÉ SERVEUR
+     *    (`?depuis_jours=`), pas dans le navigateur : un filtre fait après
+     *    le LIMIT tronque la liste sans prévenir, et le total affiché
+     *    mentirait.
      */
     async function renderBrouillonList() {
         const list = $('#brouillon-list');
@@ -79,7 +148,10 @@
         if (!list) return;
 
         try {
-            const res = await fetch(APP_URL + '/api/caisse/brouillons');
+            const params = new URLSearchParams();
+            params.set('depuis_jours', String(getBrouillonPeriode()));
+
+            const res = await fetch(APP_URL + '/api/caisse/brouillons?' + params.toString());
             const data = await res.json();
 
             if (!res.ok || !data.success) {
@@ -88,9 +160,28 @@
 
             const rows = Array.isArray(data.data) ? data.data : [];
 
+            // Le compteur du filtre (« 3 brouillon(s) » / « 3 sur 12 »).
+            majCompteurBrouillons(rows.length);
+
             if (rows.length === 0) {
                 list.innerHTML = '';
-                if (empty) empty.style.display = 'block';
+                if (empty) {
+                    empty.style.display = 'block';
+                    empty.innerHTML = getBrouillonPeriode() === 0
+                        ? 'Aucun brouillon enregistré.<br><span style="font-size:.78rem;">Enregistrez le panier actuel pour le retrouver plus tard.</span>'
+                        : 'Aucun brouillon sur les ' + getBrouillonPeriode() + ' derniers jours.<br>'
+                          + '<span style="font-size:.78rem;">'
+                          + '<a href="#" id="brouillon-voir-tous" style="color:var(--primary,#0B5E88);">Voir tous les brouillons</a>'
+                          + '</span>';
+                    const voirTous = document.getElementById('brouillon-voir-tous');
+                    if (voirTous) {
+                        voirTous.addEventListener('click', (e) => {
+                            e.preventDefault();
+                            setBrouillonPeriode(0);
+                            renderBrouillonList();
+                        });
+                    }
+                }
                 return;
             }
             if (empty) empty.style.display = 'none';
@@ -446,7 +537,13 @@
         if (!badge) return;
 
         try {
-            const res = await fetch(APP_URL + '/api/caisse/brouillons/compteur');
+            // ⚠️ Le badge applique le MÊME filtre de période que la liste :
+            //    un badge qui annonce 5 brouillons alors que le modal n'en
+            //    montre aucun (tous filtrés par la période) est trompeur.
+            const params = new URLSearchParams();
+            params.set('depuis_jours', String(getBrouillonPeriode()));
+
+            const res = await fetch(APP_URL + '/api/caisse/brouillons/compteur?' + params.toString());
             const data = await res.json();
 
             if (!res.ok || !data || !data.success) {
@@ -492,4 +589,8 @@
     window.refreshBrouillonBadge = refreshBrouillonBadge;
     window.getCurrentBrouillonId = getCurrentBrouillonId;
     window.resetCurrentBrouillon = resetCurrentBrouillon;
+    // Filtre de période (utilisé par le lien « Voir tous les brouillons »
+    // du message « aucun brouillon sur les N derniers jours »).
+    window.setBrouillonPeriode = setBrouillonPeriode;
+    window.getBrouillonPeriode = getBrouillonPeriode;
 })();

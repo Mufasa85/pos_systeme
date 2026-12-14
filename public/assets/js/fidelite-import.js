@@ -224,9 +224,6 @@ function afficherRapportImportFidelite(data, importe = false) {
 
         corps.innerHTML = lignes.map(l => {
             const statut = l.statut;
-            const couleur = statut === 'cree' ? '#059669'
-                : statut === 'mis_a_jour' ? '#2563eb'
-                    : '#dc2626';
             const soldeAvant = l.solde_avant === null || l.solde_avant === undefined
                 ? '—' : l.solde_avant;
             const soldeApres = l.solde_apres === null || l.solde_apres === undefined
@@ -234,30 +231,31 @@ function afficherRapportImportFidelite(data, importe = false) {
 
             // Le fond de ligne suit le statut : on repère d'un coup d'oeil
             // ce qui va être écrit et ce qui sera refusé.
-            const fond = statut === 'rejete' ? 'background:#fef2f2;' : '';
+            const fond = statut === 'rejete' ? ' class="is-rejete"' : '';
 
             // Le padding des cellules est porte par `fidelite.css`.
-            return '<tr style="' + fond + '">'
-                + '<td style="color:var(--muted);">' + l.ligne + '</td>'
-                + '<td><span style="color:' + couleur
-                + '; font-weight:600; font-size:0.78rem;">'
-                + libelleStatutImport(statut) + '</span></td>'
+            return '<tr' + fond + '>'
+                + '<td class="fid-muted">' + l.ligne + '</td>'
+                + '<td>' + badgeStatutImport(statut) + '</td>'
                 + '<td>' + echapperHtml(l.nom || '') + '</td>'
-                + '<td style="font-variant-numeric:tabular-nums;">'
-                + echapperHtml(l.telephone || '') + '</td>'
-                + '<td style="text-align:right; font-variant-numeric:tabular-nums;">'
-                + soldeAvant + '</td>'
-                + '<td style="text-align:right; font-weight:600; font-variant-numeric:tabular-nums;">'
-                + soldeApres + '</td>'
-                + '<td style="font-size:0.78rem; color:'
-                + (statut === 'rejete' ? '#b91c1c' : 'var(--muted)') + ';">'
-                + echapperHtml(l.message || '') + '</td>'
+                + '<td>' + echapperHtml(l.telephone || '') + '</td>'
+                + '<td class="num">' + soldeAvant + '</td>'
+                + '<td class="num"><strong>' + soldeApres + '</strong></td>'
+                + '<td class="fid-muted">' + echapperHtml(l.message || '') + '</td>'
                 + '</tr>';
         }).join('');
 
         if (!lignes.length) {
-            corps.innerHTML = '<tr><td colspan="7" style="text-align:center; padding:1.5rem; color:var(--muted);">'
-                + 'Aucune ligne dans le fichier.</td></tr>';
+            corps.innerHTML = '<tr><td colspan="7">'
+                + '<div class="fid-empty">'
+                + '<span class="fid-empty-icon" aria-hidden="true">'
+                + '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+                + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+                + '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>'
+                + '<polyline points="14 2 14 8 20 8"></polyline></svg></span>'
+                + '<span class="fid-empty-title">Aucune ligne dans le fichier</span>'
+                + '<span class="fid-empty-text">Le fichier ne contient aucune ligne à importer.</span>'
+                + '</div></td></tr>';
         }
     }
 
@@ -271,25 +269,41 @@ function afficherRapportImportFidelite(data, importe = false) {
                 + (summary.rejetes || 0) + ' rejeté(s).'
             : 'Vérifiez le détail ci-dessous, puis lancez l\'import si tout est correct.';
 
-        // Compteurs alignes sur les cartes d'indicateurs de la page.
-        const carte = (libelle, valeur, couleur, fond) =>
-            '<div style="flex:1 1 110px; background:' + fond + '; border:1px solid var(--border);'
-            + ' border-radius:var(--radius); padding:0.65rem 0.8rem;">'
-            + '<div style="font-size:0.68rem; color:var(--muted); text-transform:uppercase;'
-            + ' letter-spacing:0.05em;">' + libelle + '</div>'
-            + '<div style="font-size:1.3rem; font-weight:700; margin-top:2px; color:' + couleur + ';">'
-            + valeur + '</div>'
+        // Compteurs alignes sur les tuiles d'indicateurs de la page.
+        const carte = (libelle, valeur, variante) =>
+            '<div class="fid-resume-card' + (variante ? ' ' + variante : '') + '">'
+            + '<div class="lbl">' + libelle + '</div>'
+            + '<div class="num">' + valeur + '</div>'
             + '</div>';
 
         zone.innerHTML = '<div style="font-weight:600; margin-bottom:0.2rem;">' + titre + '</div>'
             + '<div style="font-size:0.82rem; color:var(--muted); margin-bottom:0.9rem;">' + detail + '</div>'
-            + '<div style="display:flex; gap:0.75rem; flex-wrap:wrap;">'
-            + carte('Lignes', summary.total || 0, 'var(--foreground)', 'var(--card)')
-            + carte('Créés', summary.crees || 0, '#047857', '#ecfdf5')
-            + carte('Mis à jour', summary.mis_a_jour || 0, '#1d4ed8', '#eff6ff')
-            + carte('Rejetés', summary.rejetes || 0, '#b91c1c', '#fef2f2')
+            + '<div class="fid-resume-cards">'
+            + carte('Lignes', summary.total || 0, '')
+            + carte('Créés', summary.crees || 0, 'is-gain')
+            + carte('Mis à jour', summary.mis_a_jour || 0, 'is-info')
+            + carte('Rejetés', summary.rejetes || 0, 'is-risk')
             + '</div>';
     }
+}
+
+/**
+ * Badge de statut (memes couleurs que les types de mouvement).
+ *
+ * @param {string} statut
+ * @returns {string}
+ */
+function badgeStatutImport(statut) {
+    if (statut === 'cree') {
+        return '<span class="fid-badge is-gain">Créé</span>';
+    }
+    if (statut === 'mis_a_jour') {
+        return '<span class="fid-badge is-neutral">Mis à jour</span>';
+    }
+    if (statut === 'rejete') {
+        return '<span class="fid-badge is-risk">Rejeté</span>';
+    }
+    return '<span class="fid-badge is-neutral">' + echapperHtml(statut || '') + '</span>';
 }
 
 /**
@@ -314,10 +328,13 @@ function afficherErreurImportFidelite(message) {
     }
 
     zone.style.display = '';
-    zone.innerHTML = '<div style="background:#fef2f2; border:1px solid #fecaca; '
-        + 'border-left:3px solid var(--danger); border-radius:var(--radius); '
-        + 'color:#991b1b; padding:0.8rem 1rem; font-size:0.85rem; line-height:1.6; '
-        + 'white-space:pre-line;">' + echapperHtml(message) + '</div>';
+    zone.innerHTML = '<div class="fid-note is-alert">'
+        + '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        + 'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        + '<circle cx="12" cy="12" r="9"></circle>'
+        + '<line x1="12" y1="8" x2="12" y2="12"></line>'
+        + '<line x1="12" y1="16" x2="12.01" y2="16"></line></svg>'
+        + '<div>' + echapperHtml(message) + '</div></div>';
 }
 
 /**

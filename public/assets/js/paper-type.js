@@ -789,6 +789,7 @@
                 '</div>\n'
             ) : '') +
             '<div class="inv-footer-note">--- Powered by Osat ---</div>\n' +
+            '<div class="inv-footer-note">' + window.OsatBranding.supportPhoneHtml() + '</div>\n' +
             '</div>\n' +
             '</body></html>';
 

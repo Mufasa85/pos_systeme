@@ -2487,6 +2487,7 @@ const posCart = {
                     <div class="thank-you">FACTURE n°${invoiceNum}</div>
                     <div class="thank-you">Merci de votre visite!</div>
                     <div style="margin-top: 5px; font-size: 9px; font-style: italic;">---Powered By Osat----</div>
+                    <div style="margin-top: 2px; font-size: 9px; font-style: italic;">${window.OsatBranding.supportPhoneHtml()}</div>
                 </div>
             </div>
         `;
@@ -2975,6 +2976,7 @@ const posCart = {
                        
                         <div class="thank-you">Merci de votre visite!</div>
                         <div style="margin-top: 5px; font-size: 9px; font-style: italic;">---Powered By Osat---</div>
+                        <div style="margin-top: 2px; font-size: 9px; font-style: italic;">${window.OsatBranding.supportPhoneHtml()}</div>
                     </div>
                 </div>
             `;
@@ -3938,6 +3940,7 @@ function renderServiceBillContent(data, sale) {
     if (info.dateDGI) html += '<div style="font-size:13px; color:#000; margin-top:4px;">Date : ' + info.dateDGI + '</div>';
     html += '<div class="thank-you">Merci de votre visite!</div>';
     html += '<div style="margin-top:5px; font-size:9px; font-style:italic;">---Powered By Osat---</div>';
+    html += '<div style="margin-top:2px; font-size:9px; font-style:italic;">' + window.OsatBranding.supportPhoneHtml() + '</div>';
     html += '</div></div>';
 
     // Génération du QR code DGI
@@ -5310,104 +5313,74 @@ function initProductsTabs() {
 
 // ==================== HISTORY FILTERS ====================
 
+/**
+ * Filtres de l'historique — SOUMISSION AU SERVEUR.
+ *
+ * ⚠️ PAGINATION SERVEUR : le filtre n'est PLUS appliqué en JS sur le
+ *    DOM. L'ancien code parcourait chaque <tr> (3 lectures de dataset
+ *    par ligne) à CHAQUE frappe : à 36 500 ventes, cela fait 109 500
+ *    opérations DOM par caractère tapé, et le navigateur gelait.
+ *
+ * Le formulaire (#history-filters) est en GET : on le soumet au serveur,
+ * qui recharge la page avec le filtre appliqué et la page remise à 1.
+ *
+ * ⚠️ Un filtre appliqué seulement dans le navigateur est un filtre que la
+ *    pagination ne peut PAS honorer : les résultats hors page disparaissent
+ *    sans que l'utilisateur le sache.
+ */
 function initHistoryFilters() {
-    const invoiceSearch = $('#invoice-search');
+    const filtersForm = $('#history-filters');
+    const searchInput = $('#invoice-search');
     const dateFilter = $('#date-filter');
     const sellerFilter = $('#seller-filter');
+    const shopFilter = $('#history-shop-filter');
 
-    function filterHistory() {
-        const invoiceQuery = invoiceSearch ? invoiceSearch.value.toLowerCase().trim() : '';
-        const dateQuery = dateFilter ? dateFilter.value : '';
-        const sellerQuery = sellerFilter ? sellerFilter.value : 'all';
+    if (!filtersForm) {
+        return;
+    }
 
-        const rows = $$('#page-history tbody tr[data-invoice]');
-        let visibleCount = 0;
-
-        rows.forEach(row => {
-            const invoice = row.dataset.invoice ? row.dataset.invoice.toLowerCase() : '';
-            const date = row.dataset.date || '';
-            const seller = row.dataset.seller || '';
-
-            const matchInvoice = !invoiceQuery || invoice.includes(invoiceQuery);
-            const matchDate = !dateQuery || date === dateQuery;
-            const matchSeller = sellerQuery === 'all' || seller === sellerQuery;
-
-            if (matchInvoice && matchDate && matchSeller) {
-                row.style.display = '';
-                visibleCount++;
-            } else {
-                row.style.display = 'none';
-            }
+    // Anti-rebond sur la saisie texte (450 ms), comme pour /produits.
+    let searchTimer = null;
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            clearTimeout(searchTimer);
+            searchTimer = setTimeout(() => filtersForm.submit(), 450);
         });
-
-        let emptyMsg = $('#history-empty-message');
-        if (!emptyMsg && visibleCount === 0 && rows.length > 0) {
-            const tbody = document.querySelector('#page-history tbody');
-            const tr = document.createElement('tr');
-            tr.id = 'history-empty-message';
-            tr.innerHTML = '<td colspan="9" style="text-align:center; padding:2rem; color:#888;">Aucune vente trouvée</td>';
-            tbody.appendChild(tr);
-        } else if (emptyMsg && visibleCount > 0) {
-            emptyMsg.remove();
-        }
     }
 
-    if (invoiceSearch) {
-        invoiceSearch.addEventListener('input', filterHistory);
-        invoiceSearch.addEventListener('keyup', filterHistory);
-    }
-    if (dateFilter) {
-        dateFilter.addEventListener('change', filterHistory);
-    }
-    if (sellerFilter) {
-        sellerFilter.addEventListener('change', filterHistory);
-    }
-
-    filterHistory();
+    // Les <select> se soumettent immédiatement.
+    [dateFilter, sellerFilter, shopFilter].forEach((select) => {
+        if (!select) return;
+        select.addEventListener('change', () => filtersForm.submit());
+    });
 }
 
 // ==================== EXPORT HISTORY CSV ====================
 
+/**
+ * Export CSV de l'historique.
+ *
+ * ⚠️ AVANT, l'export se faisait côté navigateur, sur les lignes VISIBLES
+ *    du DOM. Avec la pagination serveur, cela n'exporterait que les 50
+ *    lignes de la page courante — un export fiscal SILENCIEUSEMENT
+ *    tronqué.
+ *
+ * On appelle donc l'endpoint serveur `/api/export/ventes`, qui exporte
+ * TOUTES les ventes de la période (déjà borné par la boutique de la
+ * session). Les filtres de l'écran (date, vendeur) sont transmis.
+ */
 function exportHistoryCSV() {
-    const table = document.querySelector('#page-history table.data-table');
-    if (!table) return;
+    const from = document.getElementById('date-filter')?.value || '';
+    const seller = document.getElementById('seller-filter')?.value || '';
 
-    const headers = Array.from(table.querySelectorAll('thead th'))
-        .map(th => th.textContent.trim())
-        .filter(h => h !== 'Actions');
-
-    const rows = Array.from(table.querySelectorAll('tbody tr[data-invoice]'))
-        .filter(row => row.style.display !== 'none');
-
-    const lines = [headers];
-    rows.forEach(row => {
-        const cells = Array.from(row.querySelectorAll('td'))
-            .filter((td, index) => headers[index] !== 'Actions');
-        const values = cells.map(td => {
-            let text = td.textContent.trim().replace(/\s+/g, ' ');
-            if (text.includes(';') || text.includes('"') || text.includes('\n')) {
-                text = '"' + text.replace(/"/g, '""') + '"';
-            }
-            return text;
-        });
-        lines.push(values);
-    });
-
-    if (lines.length <= 1) {
-        alert('Aucune vente a exporter.');
-        return;
+    const params = new URLSearchParams();
+    params.set('from', from || new Date().toISOString().slice(0, 8) + '01');
+    params.set('to', new Date().toISOString().slice(0, 10));
+    if (seller) {
+        params.set('vendeur_id', seller);
     }
 
-    const csv = lines.map(line => line.join(';')).join('\n');
-    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    const date = new Date().toISOString().split('T')[0];
-    link.href = URL.createObjectURL(blob);
-    link.download = 'historique_ventes_' + date + '.csv';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(link.href);
+    window.open(APP_URL + '/api/export/ventes?' + params.toString(), '_blank');
 }
 
 // ==================== PRINT RECEIPT ====================

@@ -1333,6 +1333,7 @@ class BillPayment {
                     <div class="thank-you">FACTURE n°${invoiceNum}</div>
                     <div class="thank-you">Merci de votre visite!</div>
                     <div style="margin-top: 5px; font-size: 9px; font-style: italic;">---Powered By Osat---</div>
+                    <div style="margin-top: 2px; font-size: 9px; font-style: italic;">${window.OsatBranding.supportPhoneHtml()}</div>
                 </div>
             </div>
         `;
@@ -1560,6 +1561,7 @@ class BillPayment {
                     <div class="thank-you" style="font-size: 10px;">Date: ${ticketDateTime}</div>
                     <div class="thank-you">Merci de votre visite!</div>
                     <div style="margin-top: 5px; font-size: 9px; font-style: italic;">---Powered By Osat---</div>
+                    <div style="margin-top: 2px; font-size: 9px; font-style: italic;">${window.OsatBranding.supportPhoneHtml()}</div>
                 </div>
             </div>
         `;
