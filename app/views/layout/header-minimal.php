@@ -81,6 +81,12 @@ $receiptFontWeight = $receiptFontWeightByFormat[$paperType] ?? 700;
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <script>
         const APP_URL = window.location.origin;
+        // Numéro de support OSAT imprimé sous « Powered By Osat » sur tous les
+        // documents imprimés. Source unique : `config/config.php` (OSAT_SUPPORT_PHONE).
+        // ⚠️ Affectation EXPLICITE à `window` : une déclaration `const` au
+        //    top-level ne crée PAS de propriété window (contrairement à `var`),
+        //    et osat-branding.js lit `window.OSAT_SUPPORT_PHONE`.
+        window.OSAT_SUPPORT_PHONE = <?= json_encode(\App\Core\Branding::supportPhone()) ?>;
         const CURRENT_USER = <?= json_encode([
                                     'id' => $_SESSION['user_id'] ?? null,
                                     'username' => $_SESSION['nom_utilisateur'] ?? '',

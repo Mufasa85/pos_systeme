@@ -1313,20 +1313,20 @@
          quand il met à jour le stock après une vente.
          cf. public/assets/js/catalogue-refresh-core.js -->
     <script src="/assets/js/catalogue-refresh-core.js?v=1.0.0999"></script>
-    <script src="/assets/js/app.js?v=1.0.9988999000999996"></script>
+    <script src="/assets/js/app.js?v=1.0.998899900099999799"></script>
     <!-- Fidélité (caisse) : dépend de `posCart`, `APP_URL` et `formatCurrency`
          définis par app.js → doit être chargé APRÈS app.js. -->
     <script src="/assets/js/fidelite.js?v=1.0.3"></script>
     <!-- Brouillons de panier (caisse) : dépend de `posCart` et `APP_URL`
          défini par app.js / header.php → doit être chargé APRÈS app.js. -->
-    <script src="/assets/js/caisse-brouillons.js?v=1.0.1999"></script>
-    <script src="/assets/js/recharges.js?v=1.0.1199999991"></script>
-    <script src="/assets/js/paper-type.js?v=1.0.70000000"></script>
+    <script src="/assets/js/caisse-brouillons.js?v=1.0.2000999"></script>
+    <script src="/assets/js/recharges.js?v=1.0.119999999299"></script>
+    <script src="/assets/js/paper-type.js?v=1.0.7000000199"></script>
     <script src="/assets/js/rapports.js?v=1.0.3199999"></script>
     <script src="/assets/js/product-excel.js?v=1.0.20999900"></script>
     <!-- Import de clients + points de fidelite (Excel) : utilise `APP_URL`
          (defini par app.js) → doit etre charge APRES app.js. -->
-    <script src="/assets/js/fidelite-import.js?v=1.0.2"></script>
+    <script src="/assets/js/fidelite-import.js?v=2.0.099"></script>
 
     </body>
 

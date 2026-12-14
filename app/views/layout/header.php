@@ -43,16 +43,22 @@
   <meta name="msapplication-TileColor" content="#1a1e64">
   <meta name="msapplication-config" content="/assets/img/browserconfig.xml">
 
-  <link rel="stylesheet" href="/assets/css/styles.css?v=101002">
-  <link rel="stylesheet" href="/assets/css/mobile-caisse.css?v=100999">
+  <link rel="stylesheet" href="/assets/css/styles.css?v=10100299">
+  <link rel="stylesheet" href="/assets/css/mobile-caisse.css?v=10099999">
   <?php if (($page ?? '') === 'payroll'): ?>
-    <link rel="stylesheet" href="/assets/css/payroll.css?v=1999">
+    <link rel="stylesheet" href="/assets/css/payroll.css?v=199999">
   <?php endif; ?>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
   <script>
     const APP_URL = window.location.origin;
+    // Numéro de support OSAT imprimé sous « Powered By Osat » sur tous les
+    // documents imprimés. Source unique : `config/config.php` (OSAT_SUPPORT_PHONE).
+    // ⚠️ Affectation EXPLICITE à `window` : une déclaration `const` au
+    //    top-level ne crée PAS de propriété window (contrairement à `var`),
+    //    et osat-branding.js lit `window.OSAT_SUPPORT_PHONE`.
+    window.OSAT_SUPPORT_PHONE = <?= json_encode(\App\Core\Branding::supportPhone()) ?>;
     const CURRENT_USER = <?= json_encode([
                             'id' => $_SESSION['user_id'] ?? null,
                             'username' => $_SESSION['nom_utilisateur'] ?? '',
@@ -103,30 +109,30 @@
                             return array_merge($apiFlags, ['extras' => $extrasAllowed]);
                           })()) ?>;
 
-        // ── Réglages d'impression du ticket (résolus CÔTÉ SERVEUR) ─────────
-        // Injectés dans le HTML pour que l'impression n'ait AUCUNE requête
-        // supplémentaire à faire (chemin critique : le caissier attend).
-        //
-        // `paperType`         : format de papier (80mm / 57mm / A4 / ...)
-        // `receiptFontWeight` : épaisseur du texte du ticket (400/500/600/700)
-        //                       Sur imprimante thermique, un texte fin est
-        //                       rendu en trame de points (pâle, illisible).
-        // `receiptPadding`    : espacement des articles, en mm, par format.
-        //
-        // ⚠️ Ces valeurs sont lues par `paper-type.js` AVANT tout fetch : le
-        //    cache local est ainsi déjà rempli, et l'API ne sert plus que de
-        //    repli pour les pages sans layout serveur (`/facture-client`).
-        const PRINT_SETTINGS = <?= json_encode([
-            'paperType'         => $paperType ?? '80mm',
-            'receiptFontWeight' => $receiptFontWeight ?? [
-                '57mm' => 700,
-                '80mm' => 700,
-            ],
-            'receiptPadding'    => $receiptPadding ?? [
-                '57mm' => ['h' => 0, 'v' => 1],
-                '80mm' => ['h' => 0, 'v' => 1],
-            ],
-        ], JSON_UNESCAPED_SLASHES) ?>;
+    // ── Réglages d'impression du ticket (résolus CÔTÉ SERVEUR) ─────────
+    // Injectés dans le HTML pour que l'impression n'ait AUCUNE requête
+    // supplémentaire à faire (chemin critique : le caissier attend).
+    //
+    // `paperType`         : format de papier (80mm / 57mm / A4 / ...)
+    // `receiptFontWeight` : épaisseur du texte du ticket (400/500/600/700)
+    //                       Sur imprimante thermique, un texte fin est
+    //                       rendu en trame de points (pâle, illisible).
+    // `receiptPadding`    : espacement des articles, en mm, par format.
+    //
+    // ⚠️ Ces valeurs sont lues par `paper-type.js` AVANT tout fetch : le
+    //    cache local est ainsi déjà rempli, et l'API ne sert plus que de
+    //    repli pour les pages sans layout serveur (`/facture-client`).
+    const PRINT_SETTINGS = <?= json_encode([
+                              'paperType'         => $paperType ?? '80mm',
+                              'receiptFontWeight' => $receiptFontWeight ?? [
+                                '57mm' => 700,
+                                '80mm' => 700,
+                              ],
+                              'receiptPadding'    => $receiptPadding ?? [
+                                '57mm' => ['h' => 0, 'v' => 1],
+                                '80mm' => ['h' => 0, 'v' => 1],
+                              ],
+                            ], JSON_UNESCAPED_SLASHES) ?>;
   </script>
 
   <!-- Réhydratation : poll le statut actif du shop côté serveur.
@@ -182,6 +188,10 @@
   </script>
   <script src="/assets/js/service-bill-fetcher.js"></script>
   <script src="/assets/js/theme.js?v=1"></script>
+  <!-- Marque OSAT : numéro de support affiché sous « Powered By Osat ».
+       Doit être chargé AVANT app.js / recharges.js / paper-type.js, qui
+       lisent `window.OsatBranding`. -->
+  <script src="/assets/js/osat-branding.js?v=999"></script>
   <!-- PWA -->
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#1a1e64">
@@ -347,15 +357,15 @@
         }
         ?>
         <?php if ($pageVisibility['dashboard'] ?? true): ?>
-        <a href="/dashboard" class="nav-item <?= $currentPage == 'dashboard' ? 'active' : '' ?>">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="3" y="3" width="7" height="7"></rect>
-            <rect x="14" y="3" width="7" height="7"></rect>
-            <rect x="14" y="14" width="7" height="7"></rect>
-            <rect x="3" y="14" width="7" height="7"></rect>
-          </svg>
-          <span>Tableau de bord</span>
-        </a>
+          <a href="/dashboard" class="nav-item <?= $currentPage == 'dashboard' ? 'active' : '' ?>">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="7" height="7"></rect>
+              <rect x="14" y="3" width="7" height="7"></rect>
+              <rect x="14" y="14" width="7" height="7"></rect>
+              <rect x="3" y="14" width="7" height="7"></rect>
+            </svg>
+            <span>Tableau de bord</span>
+          </a>
         <?php endif; ?>
         <?php if ($canCaisse && ($pageVisibility['caisse'] ?? false)): ?>
           <a href="/caisse" class="nav-item <?= $currentPage == 'caisse' ? 'active' : '' ?>">

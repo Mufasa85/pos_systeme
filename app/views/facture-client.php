@@ -172,6 +172,7 @@
                 Merci de votre confiance!
             </div>
             <p style="margin-top: 5px; color: #555; font-size: 9px; opacity: 0.7;">---Powered By Osat---</p>
+            <p style="margin-top: 2px; color: #555; font-size: 9px; opacity: 0.7;"><?= \App\Core\Branding::supportPhoneHtml() ?></p>
         </div>
     </div>
 </div>

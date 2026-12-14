@@ -250,6 +250,7 @@ $clientNif = $sale['client_nif'] ?? '';
                 Merci de votre visite!
             </div>
             <p style="margin-top: 5px; color: #555; font-size: 9px; opacity: 0.7;">---Powered By Osat---</p>
+            <p style="margin-top: 2px; color: #555; font-size: 9px; opacity: 0.7;"><?= \App\Core\Branding::supportPhoneHtml() ?></p>
         </div>
     </div>
 </div>
@@ -629,6 +630,7 @@ $clientNif = $sale['client_nif'] ?? '';
             if (info.dateDGI) html += '<div style="font-size:10px; color:#666; margin-top:4px;">Date : ' + esc(info.dateDGI) + '</div>';
             html += '<div class="thank-you">Merci de votre visite!</div>';
             html += '<p style="margin-top:5px; color:#555; font-size:9px; opacity:0.7;">---Powered By Osat---</p>';
+            html += '<p style="margin-top:2px; color:#555; font-size:9px; opacity:0.7;">' + <?= json_encode(\App\Core\Branding::supportPhone()) ?> + '</p>';
             html += '</div>';
 
             return html;

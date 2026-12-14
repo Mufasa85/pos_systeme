@@ -213,6 +213,7 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
                 <div class="barcode" style="margin: 0.5rem 0;"><?= htmlspecialchars($sale['numero_facture'] ?? '') ?></div>
                 <div class="thank-you">Merci de votre visite!</div>
                 <p style="margin-top: 5px; color: #555; font-size: 9px; opacity: 0.7;">---Powered By Osat---</p>
+                <p style="margin-top: 2px; color: #555; font-size: 9px; opacity: 0.7;"><?= \App\Core\Branding::supportPhoneHtml() ?></p>
             </div>
         </div>
         <?php if (!empty($localQrData)): ?>
@@ -780,6 +781,7 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
             if (info.dateDGI) html += '<div style="font-size:10px; color:#666; margin-top:4px;">Date : ' + esc(info.dateDGI) + '</div>';
             html += '<div class="thank-you">Merci de votre visite!</div>';
             html += '<p style="margin-top:5px; color:#555; font-size:9px; opacity:0.7;">---Powered By Osat---</p>';
+            html += '<p style="margin-top:2px; color:#555; font-size:9px; opacity:0.7;">' + <?= json_encode(\App\Core\Branding::supportPhone()) ?> + '</p>';
             html += '</div>';
 
             html += '</div>';
