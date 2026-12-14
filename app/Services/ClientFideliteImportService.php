@@ -43,12 +43,19 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
  *
  *        delta = solde_importe - solde_actuel
  *
- *    - delta > 0 → mouvement `ajustement` (+delta), compteur `gagne`
- *    - delta < 0 → mouvement `ajustement` (-delta), compteur `utilise`
+ *    - delta > 0 → mouvement `ajustement` (+delta)
+ *    - delta < 0 → mouvement `ajustement` (-delta)
  *    - delta = 0 → aucun mouvement, aucun compteur touché
  *
  *    Le solde final est exactement celui du fichier (le fichier fait
  *    foi) et l'historique conserve la trace du remplacement.
+ *
+ * ⚠️ L'ajustement NE TOUCHE PAS les compteurs `total_gagne` /
+ *    `total_utilise`. Un import n'est ni un gain ni une utilisation
+ *    réelle : c'est un report de solde. Compter l'import comme un gain
+ *    ferait dire à l'écran « +1 406 points gagnes » à un client qui n'en
+ *    a gagné que 136 (son import de 1 270 points + son achat). Le solde,
+ *    lui, bouge toujours — c'est le delta qui est appliqué.
  *
  * @see \App\Models\Fidelite::updateSolde()
  * @see \App\Models\Fidelite::ajouterMouvement()
@@ -528,19 +535,44 @@ class ClientFideliteImportService
             $delta = $points - $soldeAvant;
 
             if ($delta !== 0) {
-                $compteur = $delta > 0 ? 'gagne' : 'utilise';
-
                 /*
-                 * ⚠️ `plancherZero = true` : le solde ne doit jamais
-                 *    descendre sous 0. Le delta négatif est borné par
-                 *    le solde disponible.
+                 * ⚠️ On ne touche AUCUN compteur (`gagne`/`utilise`).
+                 *
+                 * Un ajustement d'import n'est NI un gain NI une utilisation
+                 * reelle : le client n'a pas achete, la caisse n'a pas encaisse
+                 * de points. Or `total_gagne`/`total_utilise` sont les
+                 * compteurs affiches dans « points gagnes / utilises » et
+                 * dans le classement des meilleurs clients.
+                 *
+                 * Consequence si on les touchait (cas observe en prod) :
+                 * un client importe avec 1 270 points, qui achete ensuite
+                 * pour 136 points, affichait « +1 406 points gagnes » alors
+                 * qu'il n'en avait gagne que 136 — l'ecran mentait sur
+                 * l'engagement reel du client.
+                 *
+                 * Le solde, lui, bouge toujours : c'est le delta qu'on
+                 * applique, et le ledger conserve la trace complete.
                  */
-                $this->fidelite->updateSolde(
+                $applique = $this->fidelite->updateSolde(
                     $compteId,
                     $delta,
-                    $compteur,
-                    true
+                    null,   // pas de compteur : un ajustement n'est ni gain ni utilisation
+                    true    // plancherZero : le solde ne descend jamais sous 0
                 );
+
+                /*
+                 * ⚠️ `updateSolde()` renvoie FALSE si l'UPDATE n'a pas ete
+                 *    applique (plancher, check-and-set, concurrence). Ne pas
+                 *    ecrire de mouvement dans ce cas : le ledger dirait un
+                 *    solde que le compte n'a jamais eu, et la reconciliation
+                 *    « somme des mouvements = solde » serait cassee.
+                 */
+                if (!$applique) {
+                    throw new \RuntimeException(
+                        "Solde de points non applique pour le client #{$clientId} "
+                        . "(solde actuel : {$soldeAvant}, valeur du fichier : {$points})."
+                    );
+                }
 
                 $this->fidelite->ajouterMouvement([
                     'compte_id'         => $compteId,

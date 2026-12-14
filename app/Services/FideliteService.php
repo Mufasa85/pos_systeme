@@ -162,9 +162,31 @@ class FideliteService
      * C'est le point d'entree unique appele par le controleur : il renvoie
      * tout ce qu'il faut pour ecrire le mouvement ET pour afficher l'ecran.
      *
+     * ⚠️ DEUX BASES DE HT, et c'est DELIBERE (cf. docs/FIDELITE_CALCULS.md) :
+     *
+     *   - `ht`          = HT de COMMERCE (sous_total_ht − TS totale).
+     *                    Sert au GAIN : on ne fait pas gagner de points sur
+     *                    une taxe collectee pour l'Etat.
+     *   - `ht_plafond`  = HT de la FACTURE (sous_total_ht, TS incluse).
+     *                    Sert au PLAFOND : le plafond de 10 % est un
+     *                    pourcentage du montant de la facture, pas du
+     *                    commerce.
+     *
+     *    Les deux divergent des que la vente porte une Taxe Specifique.
+     *    Avant 2026-12-11, le plafond etait calcule sur le HT de COMMERCE
+     *    alors que le front l'affichait sur le HT de FACTURE : le caissier
+     *    cliquait « Utiliser le maximum » (186 points) et le serveur
+     *    refusait (160 points) -> HTTP 422 `fidelite_incoherente`, vente
+     *    bloquee alors que le caissier n'avait rien saisi de faux.
+     *
+     *    Si `ht_plafond` est absent, on retombe sur `ht` (comportement
+     *    d'avant) : le appelant qui ne distingue pas les deux bases ne
+     *    change pas de resultat.
+     *
      * @param array $params
      *   - solde            int    : solde de points du client
-     *   - ht               float  : HT de commerce de la vente
+     *   - ht               float  : HT de COMMERCE de la vente (base du gain)
+     *   - ht_plafond       float  : HT de la FACTURE (base du plafond)
      *   - pointsDemandes   int    : points que le caissier veut utiliser
      *   - seuil            int    : seuil de gain
      *   - valeurPoint      float  : valeur unitaire du point
@@ -183,12 +205,17 @@ class FideliteService
     {
         $solde           = (int) ($params['solde'] ?? 0);
         $ht              = (float) ($params['ht'] ?? 0);
+        // Base du plafond : le HT de la FACTURE. Repli sur `ht` si
+        // l'appelant ne la fournit pas (voir la note de la docblock).
+        $htPlafond       = array_key_exists('ht_plafond', $params)
+            ? (float) $params['ht_plafond']
+            : $ht;
         $pointsDemandes  = (int) ($params['points_demandes'] ?? 0);
         $seuil           = (int) ($params['seuil'] ?? self::SEUIL_DEFAUT);
         $valeurPoint     = (float) ($params['valeur_point'] ?? self::VALEUR_POINT_DEFAUT);
         $plafondPct      = (float) ($params['plafond_pct'] ?? self::PLAFOND_PCT_DEFAUT);
 
-        $pointsMax = $this->pointsMaxUtilisables($solde, $ht, $valeurPoint, $plafondPct);
+        $pointsMax = $this->pointsMaxUtilisables($solde, $htPlafond, $valeurPoint, $plafondPct);
 
         // On ne sert JAMAIS plus que ce qui est permis : le client peut
         // demander plus que le plafond, on lui accorde le maximum autorise.
