@@ -545,6 +545,7 @@
       + '<div>Séjour #' + escapeHtml(String(s.id || '')) + ' · Émis le ' + escapeHtml(now) + '</div>'
       + (sellerName ? '<div>Édité par : ' + escapeHtml(sellerName) + (agentCode ? ' (' + escapeHtml(agentCode) + ')' : '') + '</div>' : '')
       + '<div>---Powered By Osat---</div>'
+      + '<div>' + window.OsatBranding.supportPhoneHtml() + '</div>'
       + '</div>'
       + '<div class="rcu-sign">'
       + '<div class="rcu-sign-line"></div>'

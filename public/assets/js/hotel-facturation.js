@@ -39,9 +39,148 @@
   function showAlert(msg, type) {
     if (!pageAlert) return;
     if (!msg) { pageAlert.style.display = 'none'; return; }
-    pageAlert.className = 'hotel-ft-banner ' + (type === 'error' ? 'warn' : '');
+    pageAlert.className = 'hft-banner' + (type === 'error' ? ' is-warn' : '');
     pageAlert.textContent = msg;
     pageAlert.style.display = '';
+  }
+
+  // ── Couleurs ──────────────────────────────────────────────────────────
+  function hftParseHex(c) {
+    const m = String(c || '').trim().toLowerCase().match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/);
+    if (!m) return null;
+    return [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)];
+  }
+  function hftHex(rgb) {
+    // ⚠️ Accepte un tableau OU une chaîne hex : `hftMix()` renvoie une
+    // chaîne, et `hftHex(chaîne)` retombait sur `[0,0,0]` → NOIR. C'est
+    // ce qui faisait sortir un accent noir (et un CTA noir) sur les
+    // 12 thèmes clairs.
+    const v = Array.isArray(rgb) ? rgb : (hftParseHex(rgb) || [0, 0, 0]);
+    return '#' + v.map((c) => Math.max(0, Math.min(255, Math.round(c))).toString(16).padStart(2, '0')).join('').toUpperCase();
+  }
+  function hftMix(a, b, partA) {
+    // `a` et `b` peuvent être des tableaux OU des chaînes hex : on
+    // normalise ici, sinon `rgb.map is not a function` casse toute la
+    // dérivation d'accent (et silencieusement : la page retombe sur les
+    // valeurs de repli du CSS).
+    const ca = Array.isArray(a) ? a : hftParseHex(a);
+    const cb = Array.isArray(b) ? b : hftParseHex(b);
+    if (!ca || !cb) return '#0B5E88';
+    const p = Math.max(0, Math.min(1, partA));
+    return hftHex([
+      ca[0] * p + cb[0] * (1 - p),
+      ca[1] * p + cb[1] * (1 - p),
+      ca[2] * p + cb[2] * (1 - p),
+    ]);
+  }
+  function hftLuminance(rgb) {
+    const c3 = Array.isArray(rgb) ? rgb : hftParseHex(rgb);
+    if (!c3) return 0;
+    const f = (c) => {
+      const v = c / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(c3[0]) + 0.7152 * f(c3[1]) + 0.0722 * f(c3[2]);
+  }
+  function hftRatio(a, b) {
+    const la = hftLuminance(a);
+    const lb = hftLuminance(b);
+    const hi = Math.max(la, lb);
+    const lo = Math.min(la, lb);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  // ── Thème clair / sombre + accent dérivé du thème de la boutique ─────
+  // Le POS a 14 THEMES MANUELS (cf. theme.js) : `prefers-color-scheme` ne
+  // suffit PAS — le thème sombre est choisi par l'utilisateur, indépendamment
+  // de l'OS. On lit donc la LUMINANCE de `--card` réellement appliquée
+  // (theme `black` → #1E293B) et on bascule la classe `.is-dark` qui porte
+  // les jetons sombres de `hotel-facturation.css`.
+  //
+  // ⚠️ L'ACCENT n'est PAS une couleur fixe : il est DÉRIVÉ du thème actif
+  // (`--primary-dark` assombri jusqu'à passer le contraste). Un accent bleu
+  // fixe dans une boutique en thème rouge donne une page qui n'appartient
+  // pas au reste de l'application — c'était le défaut de la première
+  // version de cette page.
+  //
+  // L'assombrissement est piloté par le CONTRASTE, pas par une liste de
+  // thèmes : `--primary-dark` ne passe pas 4,5:1 sur la carte dans 7 des
+  // 14 thèmes (yellow 2,94 · cyan 3,68 · emerald 3,77 · ice 2,14 …).
+  // On l'assombrit donc jusqu'à atteindre la cible — le résultat est
+  // calculé, pas deviné.
+  function hftAppliquerTheme() {
+    const page = document.getElementById('page-hotel-facturation');
+    if (!page) return;
+    const styles = getComputedStyle(document.documentElement);
+    const card = hftParseHex(styles.getPropertyValue('--card'));
+    const primaryDark = hftParseHex(styles.getPropertyValue('--primary-dark'));
+    if (!card) return;
+
+    const sombre = hftLuminance(card) < (128 / 255);
+    page.classList.toggle('is-dark', sombre);
+
+    let accent, soft, line, ctaFg;
+    if (sombre) {
+      // Thème sombre : palette fixe claire (mesurée, cf. hotel-facturation.css).
+      accent = hftParseHex('#7DD3FC');
+      soft = hftParseHex('#1C2738');
+      line = hftParseHex('#37455C');
+      ctaFg = '#0B1220';
+    } else {
+      // Thème clair : on assombrit `--primary-dark` jusqu'à 5,2:1 sur la
+      // carte. 5,2 (et non 4,5) parce que l'accent sert aussi de TEXTE sur
+      // le fond doux `--hft-accent-soft`, qui est légèrement plus sombre que
+      // la carte : la marge absorbe cette perte.
+      const base = primaryDark || [11, 94, 136];
+      let cand = base;
+      // `hftMix(a, b, p)` = p*A + (1-p)*B. On veut assembler la base avec
+      // du NOIR : p = 1 → base intacte, p = 0 → noir. On descend donc p
+      // de 1 à 0 jusqu'à passer le contraste.
+      for (let p = 1; p >= 0; p -= 0.01) {
+        cand = hftMix(base, [0, 0, 0], p);
+        if (hftRatio(cand, card) >= 5.2) break;
+      }
+      accent = cand;
+      soft = hftMix(accent, card, 0.05);
+      line = hftMix(accent, card, 0.30);
+      ctaFg = '#FFFFFF';
+    }
+
+    page.style.setProperty('--hft-accent', hftHex(accent));
+    page.style.setProperty('--hft-accent-soft', hftHex(soft));
+    page.style.setProperty('--hft-accent-line', hftHex(line));
+    page.style.setProperty('--hft-cta-bg', hftHex(accent));
+    page.style.setProperty('--hft-cta-fg', ctaFg);
+    page.style.setProperty('--hft-cta-bg-hover', hftHex(hftMix(accent, [0, 0, 0], 0.86)));
+  }
+
+  // ── Statut du séjour → pastille ───────────────────────────────────────
+  function hftStatutClass(statut) {
+    switch (String(statut || '').toLowerCase()) {
+      case 'en_cours': return 'is-live';
+      case 'reserve': return 'is-info';
+      case 'termine': return 'is-done';
+      case 'annule': return 'is-dead';
+      default: return 'is-info';
+    }
+  }
+  function hftStatutLabel(statut) {
+    switch (String(statut || '').toLowerCase()) {
+      case 'en_cours': return 'En cours';
+      case 'reserve': return 'Réservé';
+      case 'termine': return 'Terminé';
+      case 'annule': return 'Annulé';
+      default: return String(statut || '—');
+    }
+  }
+
+  // Initiales du client (pour l'avatar) — 2 lettres max, sans accents.
+  function hftInitiales(prenom, nom) {
+    const a = String(prenom || '').trim();
+    const b = String(nom || '').trim();
+    const i1 = a ? a.charAt(0) : '';
+    const i2 = b ? b.charAt(0) : '';
+    return (i1 + i2).toUpperCase() || '?';
   }
 
   // ── Miroir EXACT de posCart.calculateSpecificTaxUnit (public/assets/js/app.js) ──
@@ -329,26 +468,27 @@
     });
   }
   async function doSejourSearch(q) {
-    results.innerHTML = '<div style="padding:.65rem .85rem;font-size:.82rem;color:var(--muted);">Recherche…</div>';
+    results.innerHTML = '<div class="hft-empty">Recherche…</div>';
     const r = await jsonFetch('/api/hotel/reservations?q=' + encodeURIComponent(q) + '&limit=20');
     if (!r.ok || !r.data) {
-      results.innerHTML = '<div style="padding:.65rem .85rem;font-size:.82rem;color:#991b1b;">Erreur.</div>';
+      results.innerHTML = '<div class="hft-empty">Erreur de recherche.</div>';
       return;
     }
     const list = (r.data.data || []).filter(s => s.statut === 'en_cours' || s.statut === 'reserve');
     if (list.length === 0) {
-      results.innerHTML = '<div style="padding:.65rem .85rem;font-size:.82rem;color:var(--muted);">Aucun séjour actif.</div>';
+      results.innerHTML = '<div class="hft-empty">Aucun séjour actif ne correspond à cette recherche.</div>';
       return;
     }
     results.innerHTML = list.map(s => `
-      <div class="hotel-ft-sejour-row" data-id="${s.id}" style="padding:.55rem .85rem;border-bottom:1px solid var(--border);cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
-        <div>
-          <div style="font-weight:500;">${escapeHtml(s.guest_nom || '')} ${escapeHtml(s.guest_prenom || '')}</div>
-          <div style="font-size:.75rem;color:var(--muted);margin-top:2px;">Chambre ${escapeHtml(s.chambre_numero)} · ${fmtDate(s.date_arrivee)} → ${fmtDate(s.date_depart_prevue)}</div>
-        </div>
-        <span class="badge">${escapeHtml(s.statut)}</span>
-      </div>`).join('');
-    results.querySelectorAll('.hotel-ft-sejour-row').forEach(row => {
+      <button type="button" class="hft-result" data-id="${s.id}">
+        <span class="hft-result-avatar" aria-hidden="true">${escapeHtml(hftInitiales(s.guest_prenom, s.guest_nom))}</span>
+        <span class="hft-result-main">
+          <span class="hft-result-name">${escapeHtml(s.guest_nom || '')} ${escapeHtml(s.guest_prenom || '')}</span>
+          <span class="hft-result-meta">Chambre ${escapeHtml(s.chambre_numero)} · ${fmtDate(s.date_arrivee)} → ${fmtDate(s.date_depart_prevue)}</span>
+        </span>
+        <span class="hft-status ${hftStatutClass(s.statut)}">${escapeHtml(hftStatutLabel(s.statut))}</span>
+      </button>`).join('');
+    results.querySelectorAll('.hft-result').forEach(row => {
       row.addEventListener('click', () => {
         const id = parseInt(row.dataset.id, 10);
         if (id > 0) {
@@ -366,7 +506,7 @@
     currentSejourId = sejourId;
     if (picker) picker.style.display = 'none';
     if (bloc) bloc.style.display = '';
-    if (bloc) bloc.innerHTML = '<div class="hotel-ft-empty">Chargement…</div>';
+    if (bloc) bloc.innerHTML = '<div class="hft-card"><div class="hft-card-body"><div class="hft-empty">Chargement du séjour…</div></div></div>';
     extrasManuels = [];
     paiements = [];
     showAlert(null);
@@ -382,24 +522,86 @@
       if (r.data && r.data.message) {
         msg = r.data.message;
       } else if (r.parseError) {
-        msg = 'Réponse serveur invalide (non-JSON). Vérifiez les logs PHP — probable exception PDO/fatale côté backend.';
+        msg = 'Réponse serveur invalide (non-JSON). Vérifiez les logs PHP — probable exception PDO/fatal côté backend.';
       } else {
         msg = 'Erreur ' + r.status;
       }
-      if (bloc) bloc.innerHTML = '<div class="hotel-ft-banner warn">' + escapeHtml(msg) + '</div>';
+      if (bloc) bloc.innerHTML = '<div class="hft-banner is-warn">' + escapeHtml(msg) + '</div>';
       return;
     }
     previewData = r.data.data;
     if (!previewData) {
-      if (bloc) bloc.innerHTML = '<div class="hotel-ft-banner warn">Réponse serveur : donnée de prévisualisation vide.</div>';
+      if (bloc) bloc.innerHTML = '<div class="hft-banner is-warn">Réponse serveur : donnée de prévisualisation vide.</div>';
       return;
     }
     try {
       renderBloc();
     } catch (err) {
       console.error('[hotel-ft] renderBloc crashed', err);
-      if (bloc) bloc.innerHTML = '<div class="hotel-ft-banner warn">Erreur de rendu : ' + escapeHtml(err && err.message || String(err)) + '</div>';
+      if (bloc) bloc.innerHTML = '<div class="hft-banner is-warn">Erreur de rendu : ' + escapeHtml(err && err.message || String(err)) + '</div>';
     }
+  }
+
+  // ── Récap latéral (solde dû + détail) ─────────────────────────────────
+  // Construit à partir des MÊMES sources que le reste de la page :
+  // `previewData` (nuit + extras caisse) et `extrasManuels`. Il est
+  // re-peint après chaque ajout/retrait d'extra manuel — sans reconstruire
+  // tout le DOM, sinon le focus du champ de saisie serait perdu.
+  function buildSummaryCard() {
+    if (!previewData) return '';
+    const n = previewData.nuits || {};
+    const e = previewData.extras || {};
+    const ex = previewData.existing_facture;
+    const alreadyFactured = ex && ex.statut !== 'annulee';
+
+    const totalNuitesAvecTS = parseFloat(n.total_avec_ts) || 0;
+    const tvaSurTS = parseFloat(n.tva_sur_ts) || 0;
+    const totalNuitesAvecTSetTVA = parseFloat(n.total_avec_ts_et_tva) || (totalNuitesAvecTS + tvaSurTS);
+    const totalExtrasTTC = computeExtrasTotals(e.lignes).total_ttc || 0;
+    const totalExtrasManuels = extrasManuels.reduce((sum, x) => sum + x.montant, 0);
+    const ttcTotal = totalNuitesAvecTSetTVA + totalExtrasTTC + totalExtrasManuels;
+    const acompteTotal = previewData.acompte_total || 0;
+    const soldeDu = ttcTotal - acompteTotal;
+
+    return `
+      <div class="hft-card hft-summary" id="hft-summary-card">
+        <div class="hft-summary-top">
+          <span class="hft-summary-label">${alreadyFactured ? 'Facture émise' : 'Solde à encaisser'}</span>
+          <div class="hft-summary-amount">${fmtFc(alreadyFactured ? (ex.total_final || 0) : soldeDu)}</div>
+          <div class="hft-summary-sub">${alreadyFactured
+            ? 'Séjour déjà facturé — émission impossible.'
+            : 'Régime TVA B : TVA non collectée sur le prix.'}</div>
+        </div>
+        <dl class="hft-breakdown">
+          <div class="hft-bd-row"><dt>Nuit${n.nb_nuits > 1 ? 's' : ''} (${n.nb_nuits})</dt><dd>${fmtFc(totalNuitesAvecTSetTVA)}</dd></div>
+          <div class="hft-bd-row"><dt>Extras caisse</dt><dd>${fmtFc(totalExtrasTTC)}</dd></div>
+          ${totalExtrasManuels > 0 ? '<div class="hft-bd-row"><dt>Extras manuels</dt><dd>' + fmtFc(totalExtrasManuels) + '</dd></div>' : ''}
+          <div class="hft-bd-row is-total"><dt>Total TTC</dt><dd>${fmtFc(ttcTotal)}</dd></div>
+          ${acompteTotal > 0 ? '<div class="hft-bd-row is-neg"><dt>Acomptes versés</dt><dd>− ' + fmtFc(acompteTotal) + '</dd></div>' : ''}
+        </dl>
+        ${alreadyFactured ? '' : `
+        <div class="hft-summary-foot">
+          <label class="hft-check" for="hotel-ft-checkout">
+            <input type="checkbox" id="hotel-ft-checkout">
+            <span>Clôturer le séjour (check-out) en même temps</span>
+          </label>
+          <div class="hft-actions">
+            <button type="button" class="hft-btn hft-btn--ghost hft-btn--sm" id="hotel-ft-back">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+              Autre séjour
+            </button>
+            <button type="button" class="hft-btn hft-btn--primary" id="hotel-ft-emit">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+              </svg>
+              Émettre la facture
+            </button>
+          </div>
+        </div>`}
+      </div>`;
   }
 
   // ── renderBloc : récap + formulaire ──────────────────────────────────
@@ -411,9 +613,15 @@
     const ex = previewData.existing_facture;
     const alreadyFactured = ex && ex.statut !== 'annulee';
 
-    const nightsRows = (n.lignes || []).map(l => '<tr><td>' + fmtDate(l.date) + '</td><td class="num">' + fmtFc(l.prix) + '</td></tr>').join('');
+    // ── Nuits : lignes de détail (repliables) + résumé chiffré ──────────
+    // La liste des 9 nuits n'est PAS l'information utile : ce qui compte
+    // pour la réception, c'est le nombre de nuits, le prix unitaire et le
+    // total. Le détail jour par jour reste accessible mais replié.
+    const nightsRows = (n.lignes || []).map(l =>
+      '<tr><td>' + fmtDate(l.date) + '</td><td class="num">' + fmtFc(l.prix) + '</td></tr>'
+    ).join('');
     const remiseRow = n.remise_montant > 0
-      ? '<tr><td>Remise séjour (' + n.remise_pct + '%)</td><td class="num" style="color:#991b1b;">− ' + fmtFc(n.remise_montant) + '</td></tr>'
+      ? '<tr><td>Remise séjour (' + n.remise_pct + '%)</td><td class="num is-neg">− ' + fmtFc(n.remise_montant) + '</td></tr>'
       : '';
 
     // Calcul détaillé des extras (qte × prix_unitaire × TS × TVA).
@@ -424,64 +632,85 @@
     const extrasTotals = computeExtrasTotals(e.lignes);
     const extrasDetailRows = [];
     (e.lignes || []).forEach(function (x) {
-      var dateCell = '<td>' + fmtDate(x.date) + '</td>';
-      var descCell = '<td>' + escapeHtml(x.description) + '</td>';
       if (x.produits && x.produits.length > 0) {
-        var prodsHtml = '<table style="width:100%;font-size:.75rem;margin-top:.25rem;color:#475569;">';
+        // Chaque extra devient une carte : titre, montant, produits dépliables.
+        //
+        // ⚠️ Le montant affiché est le TTC RÉELLEMENT FACTURÉ de l'extra
+        // (somme des `line_ht` de ses produits = HT + TS + TVA_sur_TS), pas
+        // le `montant` brut stocké en base (qty × prix HT). Les deux
+        // diffèrent dès que l'extra porte une taxe spécifique : afficher
+        // le brut ici et le TTC dans le récap donnerait deux chiffres
+        // différents pour la même ligne, et le récap est celui qui part
+        // en facture. Sans produits (ligne legacy), le montant stocké EST
+        // le montant facturé : on l'affiche tel quel.
+        var extraTtc = x.produits.reduce(function (sum, prod) {
+          return sum + computeProductTTC(prod).line_ht;
+        }, 0);
+        var prodsHtml = '';
         x.produits.forEach(function (p) {
           var calc = computeProductTTC(p);
-          // Étiquette de taxe (ex: "B", "C")
           var taxLabel = calc.tax_etiquette || (calc.tax_rate > 0 ? 'TVA ' + calc.tax_rate + '%' : '');
-          // prod_service (ex: 'BIE' ou 'SER')
-          var prodServiceBadge = p.prod_service ? '[' + escapeHtml(p.prod_service) + ']' : '';
-          // Libellé remise
           var remiseLabel = (p.remise_value && p.remise_value > 0)
-            ? ' - ' + (p.remise_type === 'CDF'
+            ? ' − ' + (p.remise_type === 'CDF'
               ? p.remise_value + ' Fc'
-              : p.remise_value + '%') + ' remise'
+              : p.remise_value + '%')
             : '';
-          // Libellé TS
           var tsLabel = (p.taxe_specifique_value && p.taxe_specifique_value > 0)
             ? ' [TS] ' + (p.taxe_specifique_type === 'CDF'
               ? p.taxe_specifique_value + ' Fc'
               : p.taxe_specifique_value + '%')
             : '';
-          prodsHtml += '<tr>'
-            + '<td style="padding:1px 4px 1px 16px;">'
+          prodsHtml +=
+            '<div class="hft-prod">'
+            + '<div class="hft-prod-name">'
             + escapeHtml(p.nom || 'Produit')
-            + (taxLabel ? ' <span style="font-weight:600;">' + taxLabel + '</span>' : '')
-            + (prodServiceBadge ? ' <span style="font-weight:600;">' + prodServiceBadge + '</span>' : '')
-            + (remiseLabel ? ' <span style="color:#16a34a;">' + remiseLabel + '</span>' : '')
-            + (tsLabel ? ' <span style="color:#b45309;">' + tsLabel + '</span>' : '')
-            + '</td>'
-            + '<td style="padding:1px 4px;text-align:right;">'
+            + (taxLabel ? '<span class="hft-tag">' + escapeHtml(taxLabel) + '</span>' : '')
+            + (p.prod_service ? '<span class="hft-tag">' + escapeHtml(p.prod_service) + '</span>' : '')
+            + (remiseLabel ? '<span class="hft-tag is-remise">' + escapeHtml(remiseLabel) + ' remise</span>' : '')
+            + (tsLabel ? '<span class="hft-tag is-ts">' + escapeHtml(tsLabel) + '</span>' : '')
+            + '</div>'
+            + '<div class="hft-prod-meta">'
             + formatQty(calc.quantite, false) + ' × ' + fmtFc(p.prix_unitaire || 0)
-            + '<br><span style="color:#0B5E88;">HT ' + fmtFc(calc.line_ht) + '</span>'
-            + '</td>'
-            + '</tr>';
+            + ' · HT ' + fmtFc(calc.line_ht)
+            + '</div>'
+            + '</div>';
         });
-        prodsHtml += '</table>';
         extrasDetailRows.push(
-          '<tr>' + dateCell + '<td>' + escapeHtml(x.description)
-          + '<div style="font-size:.72rem;color:#94a3b8;">'
+          '<div class="hft-extra">'
+          + '<div class="hft-extra-main">'
+          + '<div class="hft-extra-title">' + escapeHtml(x.description || 'Extra') + '</div>'
+          + '<div class="hft-extra-sub">'
           + (x.numero ? 'Vente ' + escapeHtml(x.numero) : 'Extras caisse')
-          + '</div>' + prodsHtml + '</td>'
-          + '<td class="num" style="vertical-align:top;">' + fmtFc(x.montant) + '</td></tr>'
+          + ' · ' + fmtDate(x.date)
+          + '</div>'
+          + '<details class="hft-details"><summary>Voir le détail (' + x.produits.length + ')</summary>'
+          + '<div class="hft-details-body">' + prodsHtml + '</div></details>'
+          + '</div>'
+          + '<div class="hft-extra-amount">' + fmtFc(extraTtc) + '</div>'
+          + '</div>'
         );
       } else {
         extrasDetailRows.push(
-          '<tr>' + dateCell + descCell + '<td class="num">' + fmtFc(x.montant) + '</td></tr>'
+          '<div class="hft-extra">'
+          + '<div class="hft-extra-main">'
+          + '<div class="hft-extra-title">' + escapeHtml(x.description || 'Extra') + '</div>'
+          + '<div class="hft-extra-sub">' + fmtDate(x.date) + '</div>'
+          + '</div>'
+          + '<div class="hft-extra-amount">' + fmtFc(x.montant) + '</div>'
+          + '</div>'
         );
       }
     });
     const extrasTable = extrasDetailRows.length === 0
-      ? '<div style="font-size:.82rem;color:var(--muted);font-style:italic;">Aucun extra saisi depuis la caisse pour ce séjour.</div>'
-      : '<table class="hotel-ft-table"><thead><tr><th>Date</th><th>Description</th><th class="num">Montant</th></tr></thead><tbody>'
-      + extrasDetailRows.join('') + '</tbody></table>';
-    const acomptesRows = (previewData.acomptes || []).map(a => '<tr><td>' + fmtDate(a.date) + '</td><td>' + escapeHtml(a.mode) + '</td><td class="num">' + fmtFc(a.montant) + '</td></tr>').join('');
+      ? '<div class="hft-empty">Aucun extra saisi depuis la caisse pour ce séjour.</div>'
+      : '<div class="hft-extras">' + extrasDetailRows.join('') + '</div>';
+
+    const acomptesRows = (previewData.acomptes || []).map(a =>
+      '<tr><td>' + fmtDate(a.date) + '</td><td>' + escapeHtml(a.mode) + '</td><td class="num">' + fmtFc(a.montant) + '</td></tr>'
+    ).join('');
     const acomptesTable = (previewData.acomptes || []).length === 0
-      ? '<div style="font-size:.82rem;color:var(--muted);font-style:italic;">Aucun acompte.</div>'
-      : '<table class="hotel-ft-table"><thead><tr><th>Date</th><th>Mode</th><th class="num">Montant</th></tr></thead><tbody>' + acomptesRows + '</tbody></table>';
+      ? '<div class="hft-empty">Aucun acompte n\'a été versé pour ce séjour.</div>'
+      : '<table class="hft-table"><thead><tr><th>Date</th><th>Mode</th><th class="num">Montant</th></tr></thead><tbody>' + acomptesRows + '</tbody></table>';
 
     // Totaux RÉELS chambre + extras (régime B hôtelier : TVA collectée = 0).
     //
@@ -509,65 +738,147 @@
     const totalExtrasTTC = extrasTotals.total_ttc || 0;
     // Total facturé (cumul chambres + extras, aligné pattern app.js)
     const totalFinalB = totalNuitesAvecTSetTVA + totalExtrasTTC;
+    const totalExtrasManuels = extrasManuels.reduce((sum, x) => sum + x.montant, 0);
+    // TTC total réellement facturé (le même que `computeTotalFactureTTC()`,
+    // extras manuels compris) : c'est le « Solde dû » affiché au sommet.
+    const ttcTotal = totalFinalB + totalExtrasManuels;
+    const acompteTotal = previewData.acompte_total || 0;
+    const soldeDu = ttcTotal - acompteTotal;
 
-    const totalsAndEmit = alreadyFactured ? '' : `
-      <div class="hotel-ft-totals">
-        <div class="row total"><span>Total chambres + extras TTC</span><span>${fmtFc(totalFinalB)}</span></div>
-        <div class="row"><span>Acomptes déjà versés</span><span>− ${fmtFc(previewData.acompte_total)}</span></div>
-        <div class="row total"><span>Solde dû</span><span>${fmtFc(totalFinalB - (previewData.acompte_total || 0))}</span></div>
-      </div>
-      <div style="margin-top:1rem;">
-        <label style="display:flex;align-items:center;gap:.5rem;font-size:.85rem;">
-          <input type="checkbox" id="hotel-ft-checkout">
-          Clôturer le séjour (check-out) en même temps
-        </label>
-      </div>
-      <div class="hotel-ft-actions">
-        <button type="button" class="btn btn-ghost" id="hotel-ft-back">← Choisir un autre séjour</button>
-        <button type="button" class="btn btn-primary" id="hotel-ft-emit">Émettre la facture</button>
+    // ── Bandeau d'identité du séjour ────────────────────────────────────
+    // C'est le repère visuel de la page : à qui on facture, dans quelle
+    // chambre, sur quelles dates, et dans quel état.
+    const identityCard = `
+      <div class="hft-identity">
+        <div class="hft-identity-main">
+          <div class="hft-avatar" aria-hidden="true">${escapeHtml(hftInitiales(s.guest.prenom, s.guest.nom))}</div>
+          <div>
+            <h3 class="hft-guest">${escapeHtml(s.guest.prenom || '')} ${escapeHtml(s.guest.nom || '')}</h3>
+            <div class="hft-chips">
+              <span class="hft-chip is-strong">Chambre ${escapeHtml(s.chambre.numero)}</span>
+              <span class="hft-chip">${escapeHtml(s.chambre.type)}</span>
+              <span class="hft-chip">${fmtDate(s.date_arrivee)} → ${fmtDate(s.date_depart_prevue)}</span>
+              ${s.client ? '<span class="hft-chip">Client ' + escapeHtml(s.client.code_client) + '</span>' : ''}
+            </div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;align-items:flex-end;gap:.4rem;">
+          <span class="hft-status ${hftStatutClass(s.statut)}">${escapeHtml(hftStatutLabel(s.statut))}</span>
+          <span style="font-size:.7rem;color:var(--hft-text-2);letter-spacing:.04em;text-transform:uppercase;">Séjour #${s.id}</span>
+        </div>
       </div>`;
 
+    // ── Bandeau « facture déjà émise » ──────────────────────────────────
     const existingBanner = alreadyFactured ? `
-      <div class="hotel-ft-banner warn" style="margin-top:1rem;">
-        ⚠ Facture existante : <strong>${escapeHtml(ex.numero_facture)}</strong> (${fmtFc(ex.total_final)}) — ${escapeHtml(ex.statut)}.
-        <div style="margin-top:.5rem;display:flex;gap:.5rem;justify-content:flex-end;">
-          <a href="/facture/${ex.vente_id}" target="_blank" class="btn btn-primary btn-small">Voir / Imprimer</a>
+      <div class="hft-banner is-warn">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none;margin-top:2px;">
+          <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+          <line x1="12" y1="9" x2="12" y2="13"></line>
+          <line x1="12" y1="17" x2="12.01" y2="17"></line>
+        </svg>
+        <div style="flex:1 1 auto;min-width:0;">
+          Facture existante : <strong>${escapeHtml(ex.numero_facture)}</strong> — ${fmtFc(ex.total_final)} (${escapeHtml(ex.statut)}).
+          <div class="hft-banner-actions">
+            <a href="/facture/${ex.vente_id}" target="_blank" rel="noopener" class="hft-btn hft-btn--ghost hft-btn--sm">Voir / Imprimer</a>
+          </div>
         </div>
       </div>` : '';
 
+    // ── Colonne latérale : le solde dû + le détail ──────────────────────
+    // Le montant à encaisser est l'information la plus importante de la
+    // page : il occupe le haut de la colonne, en grand, et le détail
+    // (nuit, extras, acomptes) se déplie en dessous.
+    const summaryCard = buildSummaryCard();
     bloc.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:start;flex-wrap:wrap;gap:.5rem;">
-        <div>
-          <h3 style="margin:0;">${escapeHtml(s.guest.prenom || '')} ${escapeHtml(s.guest.nom || '')}</h3>
-          <div style="font-size:.82rem;color:var(--muted);margin-top:2px;">Chambre ${escapeHtml(s.chambre.numero)} · ${escapeHtml(s.chambre.type)} · ${fmtDate(s.date_arrivee)} → ${fmtDate(s.date_depart_prevue)}</div>
-          ${s.client ? '<div style="font-size:.82rem;color:var(--muted);margin-top:2px;">Client lié : <strong>' + escapeHtml(s.client.code_client) + '</strong></div>' : ''}
-        </div>
-        <div style="text-align:right;">
-          <div style="font-size:.7rem;text-transform:uppercase;color:var(--muted);">Séjour #${s.id}</div>
-          <div style="font-size:.7rem;text-transform:uppercase;color:var(--muted);margin-top:4px;">Statut : <strong>${escapeHtml(s.statut)}</strong></div>
-        </div>
-      </div>
+      ${identityCard}
       ${existingBanner}
-      <div style="margin-top:1.25rem;">
-        <h4 class="hotel-ft-section-title">Nuits (${n.nb_nuits})</h4>
-        <table class="hotel-ft-table"><thead><tr><th>Date</th><th class="num">Prix</th></tr></thead><tbody>${nightsRows}${remiseRow}</tbody></table>
-      </div>
-      <div style="margin-top:1.25rem;">
-        <h4 class="hotel-ft-section-title">Extras (${(e.lignes || []).length} saisie${(e.lignes || []).length > 1 ? 's' : ''})</h4>
-        ${extrasTable}
-        <div style="margin-top:.85rem;font-size:.82rem;color:var(--muted);">Ajout manuel (minibar, casse, pourboire…) :</div>
-        <div class="hotel-ft-extras-add">
-          <input type="text" id="hotel-ft-extra-desc" placeholder="Description">
-          <input type="number" id="hotel-ft-extra-montant" placeholder="Montant FC" min="0" step="0.01">
-          <button type="button" class="btn btn-ghost btn-small" id="hotel-ft-extra-add">+ Ajouter</button>
+      <div class="hft-grid">
+        <div class="hft-col">
+          <div class="hft-card">
+            <div class="hft-card-head">
+              <span class="hft-card-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 18v-6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v6"></path>
+                  <path d="M5 10V7a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"></path>
+                  <line x1="3" y1="18" x2="21" y2="18"></line>
+                </svg>
+              </span>
+              <h3 class="hft-card-title">Hébergement</h3>
+              <span class="hft-card-count">${n.nb_nuits} nuit${n.nb_nuits > 1 ? 's' : ''}</span>
+            </div>
+            <div class="hft-card-body">
+              <div class="hft-nights-summary">
+                <div class="hft-stat">
+                  <span class="hft-stat-label">Prix par nuit</span>
+                  <span class="hft-stat-value">${fmtFc(n.lignes && n.lignes.length ? n.lignes[0].prix : 0)}</span>
+                </div>
+                <div class="hft-stat">
+                  <span class="hft-stat-label">Nuits</span>
+                  <span class="hft-stat-value">${n.nb_nuits}</span>
+                </div>
+                <div class="hft-stat">
+                  <span class="hft-stat-label">Total TTC</span>
+                  <span class="hft-stat-value is-accent">${fmtFc(totalNuitesAvecTSetTVA)}</span>
+                </div>
+                ${n.remise_montant > 0 ? `
+                <div class="hft-stat">
+                  <span class="hft-stat-label">Remise</span>
+                  <span class="hft-stat-value is-ok">− ${fmtFc(n.remise_montant)}</span>
+                </div>` : ''}
+              </div>
+              <details class="hft-details">
+                <summary>Détail des nuits</summary>
+                <div class="hft-details-body">
+                  <table class="hft-table">
+                    <thead><tr><th>Date</th><th class="num">Prix</th></tr></thead>
+                    <tbody>${nightsRows}${remiseRow}</tbody>
+                  </table>
+                </div>
+              </details>
+            </div>
+          </div>
+
+          <div class="hft-card">
+            <div class="hft-card-head">
+              <span class="hft-card-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="9" cy="21" r="1"></circle>
+                  <circle cx="20" cy="21" r="1"></circle>
+                  <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"></path>
+                </svg>
+              </span>
+              <h3 class="hft-card-title">Extras et consommations</h3>
+              <span class="hft-card-count" id="hft-extras-count">${(e.lignes || []).length + extrasManuels.length}</span>
+            </div>
+            <div class="hft-card-body">
+              ${extrasTable}
+              <div class="hft-add">
+                <input type="text" id="hotel-ft-extra-desc" class="hft-input" placeholder="Description (minibar, casse, pourboire…)" aria-label="Description de l'extra">
+                <input type="number" id="hotel-ft-extra-montant" class="hft-input hft-input--num" placeholder="Montant en Fc" min="0" step="0.01" aria-label="Montant de l'extra en francs congolais">
+                <button type="button" class="hft-btn hft-btn--ghost hft-btn--sm" id="hotel-ft-extra-add">+ Ajouter</button>
+              </div>
+              <div id="hotel-ft-extras-manuels-list"></div>
+            </div>
+          </div>
+
+          <div class="hft-card">
+            <div class="hft-card-head">
+              <span class="hft-card-icon">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect>
+                  <line x1="1" y1="10" x2="23" y2="10"></line>
+                </svg>
+              </span>
+              <h3 class="hft-card-title">Acomptes versés</h3>
+              <span class="hft-card-count">${(previewData.acomptes || []).length}</span>
+            </div>
+            <div class="hft-card-body">
+              ${acomptesTable}
+            </div>
+          </div>
         </div>
-        <div id="hotel-ft-extras-manuels-list"></div>
+        ${summaryCard}
       </div>
-      <div style="margin-top:1.25rem;">
-        <h4 class="hotel-ft-section-title">Acomptes déjà versés</h4>
-        ${acomptesTable}
-      </div>
-      ${totalsAndEmit}
     `;
 
     const $extraAdd = $('hotel-ft-extra-add');
@@ -580,23 +891,15 @@
         $('hotel-ft-extra-desc').value = '';
         $('hotel-ft-extra-montant').value = '';
         renderExtrasManuels();
+        // Le solde change : on repeint UNIQUEMENT le récap latéral (le
+        // reste de la page — dont le focus du champ de saisie — est intact).
+        hftRefreshSummary();
       });
     }
     const $emit = $('hotel-ft-emit');
     if ($emit) $emit.addEventListener('click', openHotelInvoiceInfoModal);
     const $back = $('hotel-ft-back');
-    if ($back) $back.addEventListener('click', () => {
-      currentSejourId = null;
-      previewData = null;
-      extrasManuels = [];
-      paiements = [];
-      bloc.innerHTML = '';
-      bloc.style.display = 'none';
-      picker.style.display = '';
-      const u = new URL(window.location.href);
-      u.searchParams.delete('sejour_id');
-      window.history.replaceState({}, '', u.toString());
-    });
+    if ($back) $back.addEventListener('click', hftResetToPicker);
     // BUG FIX 2026-10-20 (round 6) : suppression de la feature d'annulation
     // de facture de réservation. L'écouteur sur #hotel-ft-cancel-existing
     // et la fonction cancelExistingFacture() ont été supprimés (cf. plus bas).
@@ -608,19 +911,71 @@
     const $list = $('hotel-ft-extras-manuels-list');
     if (!$list) return;
     if (extrasManuels.length === 0) { $list.innerHTML = ''; return; }
-    const rows = extrasManuels.map((x, i) => '<tr><td>' + escapeHtml(x.description) + '</td><td class="num">' + fmtFc(x.montant) + '</td><td><button type="button" class="btn btn-ghost btn-small" data-rm="' + i + '">×</button></td></tr>').join('');
+    const rows = extrasManuels.map((x, i) =>
+      '<div class="hft-extra">'
+      + '<div class="hft-extra-main">'
+      + '<div class="hft-extra-title">' + escapeHtml(x.description) + '</div>'
+      + '<div class="hft-extra-sub">Extra manuel</div>'
+      + '</div>'
+      + '<div class="hft-extra-amount">' + fmtFc(x.montant) + '</div>'
+      + '<button type="button" class="hft-remove" data-rm="' + i + '" aria-label="Retirer cet extra">'
+      + '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">'
+      + '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>'
+      + '</svg>'
+      + '</button>'
+      + '</div>'
+    ).join('');
     $list.innerHTML =
-      '<table class="hotel-ft-table" style="margin-top:.5rem;"><thead><tr><th>Description</th><th class="num">Montant</th><th></th></tr></thead><tbody>' +
-      rows + '</tbody></table>' +
-      '<div style="text-align:right;font-size:.85rem;color:var(--muted);margin-top:.25rem;">Sous-total : <strong>' +
-      fmtFc(extrasManuels.reduce((s, x) => s + x.montant, 0)) + '</strong></div>';
+      '<div class="hft-extras" style="margin-top:.6rem;">' + rows + '</div>'
+      + '<div style="text-align:right;font-size:.8rem;color:var(--hft-text-2);margin-top:.5rem;">'
+      + 'Sous-total extras manuels : <strong style="color:var(--foreground);">'
+      + fmtFc(extrasManuels.reduce((s, x) => s + x.montant, 0)) + '</strong></div>';
     $list.querySelectorAll('[data-rm]').forEach(b => {
       b.addEventListener('click', () => {
         const i = parseInt(b.dataset.rm, 10);
         extrasManuels.splice(i, 1);
         renderExtrasManuels();
+        // Le solde change : on repeint UNIQUEMENT le récap latéral.
+        hftRefreshSummary();
       });
     });
+  }
+
+  // Re-peint le récap latéral + le compteur d'extras, sans toucher au reste.
+  function hftRefreshSummary() {
+    const card = $('hft-summary-card');
+    if (card) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = buildSummaryCard();
+      const fresh = tmp.firstElementChild;
+      if (fresh) {
+        card.parentNode.replaceChild(fresh, card);
+        // Les écouteurs des boutons du récap sont rebranchés.
+        const $emit = $('hotel-ft-emit');
+        if ($emit) $emit.addEventListener('click', openHotelInvoiceInfoModal);
+        const $back = $('hotel-ft-back');
+        if ($back) $back.addEventListener('click', hftResetToPicker);
+      }
+    }
+    // Le compteur d'extras du bandeau suit les extras manuels saisis.
+    const count = $('hft-extras-count');
+    if (count && previewData) {
+      const n = (previewData.extras && previewData.extras.lignes) || [];
+      count.textContent = String(n.length + extrasManuels.length);
+    }
+  }
+
+  // Retour au sélecteur de séjour (depuis le bouton « Autre séjour »).
+  function hftResetToPicker() {
+    currentSejourId = null;
+    previewData = null;
+    extrasManuels = [];
+    paiements = [];
+    if (bloc) { bloc.innerHTML = ''; bloc.style.display = 'none'; }
+    if (picker) picker.style.display = '';
+    const u = new URL(window.location.href);
+    u.searchParams.delete('sejour_id');
+    window.history.replaceState({}, '', u.toString());
   }
 
   // ── CALCUL SOLDE COURANT ──────────────────────────────────────────────
@@ -928,26 +1283,28 @@
     var maxLines = 6;
     if (list.children.length >= maxLines) return;
     var line = document.createElement('div');
-    line.className = 'modal-payment-line';
-    line.style.cssText = 'display: grid; grid-template-columns: 1fr 100px 28px; gap: 8px; align-items: end;';
+    line.className = 'modal-payment-line hft-pay-line';
     line.innerHTML =
-      '<div>' +
-      '  <label style="font-size: 0.7rem; color: #166534; display: block; margin-bottom: 4px;">Type</label>' +
-      '  <select class="modal-payment-type client-number-input" style="width: 100%; background: #fff;" onchange="hotelCalculateModalPayments()">' +
+      '<div class="hft-field">' +
+      '  <label>Type</label>' +
+      '  <select class="modal-payment-type hft-input client-number-input" onchange="hotelCalculateModalPayments()">' +
       '    <option value="ESPECES"' + (type === 'ESPECES' ? ' selected' : '') + '>Espèces</option>' +
       '    <option value="MOBILEMONEY"' + (type === 'MOBILEMONEY' ? ' selected' : '') + '>Mobile Money</option>' +
-      '    <option value="CARTEBANCAIRE"' + (type === 'CARTEBANCAIRE' ? ' selected' : '') + '>Carte Bancaire</option>' +
+      '    <option value="CARTEBANCAIRE"' + (type === 'CARTEBANCAIRE' ? ' selected' : '') + '>Carte bancaire</option>' +
       '    <option value="VIREMENT"' + (type === 'VIREMENT' ? ' selected' : '') + '>Virement</option>' +
       '    <option value="CREDIT"' + (type === 'CREDIT' ? ' selected' : '') + '>Crédit</option>' +
       '    <option value="CHEQUES"' + (type === 'CHEQUES' ? ' selected' : '') + '>Chèques</option>' +
       '    <option value="AUTRE"' + (type === 'AUTRE' ? ' selected' : '') + '>Autres</option>' +
       '  </select>' +
       '</div>' +
-      '<div>' +
-      '  <label style="font-size: 0.7rem; color: #166534; display: block; margin-bottom: 4px;">Montant</label>' +
-      '  <input type="number" class="modal-payment-amount client-number-input" step="0.01" min="0" placeholder="0.00" value="' + (amount > 0 ? amount.toFixed(2) : '') + '" style="width: 100%;" oninput="hotelCalculateModalPayments()">' +
+      '<div class="hft-field">' +
+      '  <label>Montant</label>' +
+      '  <input type="number" class="modal-payment-amount hft-input client-number-input" step="0.01" min="0" placeholder="0.00" value="' + (amount > 0 ? amount.toFixed(2) : '') + '" oninput="hotelCalculateModalPayments()">' +
       '</div>' +
-      '<button type="button" onclick="removeHotelModalPaymentLine(this)" style="background: #fee2e2; color: #dc2626; border: none; border-radius: 6px; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1rem;">×</button>';
+      '<button type="button" class="hft-remove" onclick="removeHotelModalPaymentLine(this)" aria-label="Retirer ce mode de payment">' +
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">' +
+      '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>' +
+      '</svg></button>';
     list.appendChild(line);
     hotelUpdateModalPaymentRemoveButtons();
     var addBtn = $('add-payment-line-btn');
@@ -992,17 +1349,17 @@
       if (Math.abs(diff) < 0.001) {
         summary.style.display = 'none';
       } else if (diff < 0) {
-        summary.style.display = 'block';
+        summary.style.display = 'flex';
         summaryLabel.textContent = 'Reste à payer :';
-        summaryLabel.style.color = '#c62828';
+        summaryLabel.style.color = 'var(--hft-danger)';
         summaryAmount.textContent = Math.abs(diff).toFixed(2) + ' Fc';
-        summaryAmount.style.color = '#c62828';
+        summaryAmount.style.color = 'var(--hft-danger)';
       } else {
-        summary.style.display = 'block';
+        summary.style.display = 'flex';
         summaryLabel.textContent = 'Monnaie à rendre :';
-        summaryLabel.style.color = '#166534';
+        summaryLabel.style.color = 'var(--hft-ok)';
         summaryAmount.textContent = diff.toFixed(2) + ' Fc';
-        summaryAmount.style.color = '#0B5E88';
+        summaryAmount.style.color = 'var(--hft-ok)';
       }
     }
     var hiddenType = $('modal-payment-type');
@@ -1031,11 +1388,13 @@
     var totalLines = (mainInput ? 1 : 0) + list.children.length;
     if (totalLines >= maxLines) return;
     var line = document.createElement('div');
-    line.className = 'modal-ref-doc-line';
-    line.style.cssText = 'display: flex; gap: 8px; align-items: center;';
+    line.className = 'modal-ref-doc-line hft-list-row';
     line.innerHTML =
-      '<input type="text" class="modal-ref-doc-input client-number-input" placeholder="Réf..." value="' + value + '" style="width: 100%;" oninput="syncHotelRefDocsCount()">' +
-      '<button type="button" onclick="removeHotelRefDocLine(this)" style="background: #fee2e2; color: #dc2626; border: none; border-radius: 6px; width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; cursor: pointer; font-size: 1rem;">×</button>';
+      '<input type="text" class="modal-ref-doc-input hft-input client-number-input" placeholder="Référence…" value="' + escapeHtml(value) + '" oninput="syncHotelRefDocsCount()">' +
+      '<button type="button" class="hft-remove" onclick="removeHotelRefDocLine(this)" aria-label="Retirer cette référence">' +
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">' +
+      '<line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line>' +
+      '</svg></button>';
     list.appendChild(line);
     hotelUpdateAddRefDocButton();
     syncHotelRefDocsCount();
@@ -1172,9 +1531,8 @@
 
     var html = '';
 
-    // 1) Extras caisse : une card par vente, liste de produits dépliable
+    // 1) Extras caisse : une carte par vente, produits dépliables
     if (lignes.length > 0) {
-      html += '<div style="font-size:.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;margin-bottom:.35rem;">Extras consommés (caisse)</div>';
       lignes.forEach(function (vente, idx) {
         var produits = vente.produits || [];
         var totalCalcule = 0;
@@ -1193,11 +1551,10 @@
           // de la caisse POS (cf. app.js ligne 1491-1499) — étiquettes,
           // prod_service, libellé remise et TS dans la même ligne que le nom.
           var taxLabel = calc.tax_etiquette || (calc.tax_rate > 0 ? 'TVA ' + calc.tax_rate + '%' : '');
-          var prodServiceBadge = p.prod_service ? '[' + escapeHtml(p.prod_service) + ']' : '';
           var remiseLabel = (p.remise_value && p.remise_value > 0)
-            ? ' - ' + (p.remise_type === 'CDF'
+            ? ' − ' + (p.remise_type === 'CDF'
               ? p.remise_value + ' Fc'
-              : p.remise_value + '%') + ' remise'
+              : p.remise_value + '%')
             : '';
           var tsLabel = (p.taxe_specifique_value && p.taxe_specifique_value > 0)
             ? ' [TS] ' + (p.taxe_specifique_type === 'CDF'
@@ -1207,10 +1564,10 @@
           return '<tr>'
             + '<td>'
             + escapeHtml(p.nom)
-            + (taxLabel ? ' <span style="font-weight:600;">' + taxLabel + '</span>' : '')
-            + (prodServiceBadge ? ' <span style="font-weight:600;">' + prodServiceBadge + '</span>' : '')
-            + (remiseLabel ? ' <span style="color:#16a34a;">' + remiseLabel + '</span>' : '')
-            + (tsLabel ? ' <span style="color:#b45309;">' + tsLabel + '</span>' : '')
+            + (taxLabel ? '<span class="hft-tag">' + escapeHtml(taxLabel) + '</span>' : '')
+            + (p.prod_service ? '<span class="hft-tag">' + escapeHtml(p.prod_service) + '</span>' : '')
+            + (remiseLabel ? '<span class="hft-tag is-remise">' + escapeHtml(remiseLabel) + ' remise</span>' : '')
+            + (tsLabel ? '<span class="hft-tag is-ts">' + escapeHtml(tsLabel) + '</span>' : '')
             + '</td>'
             + '<td class="num">' + qtyStr + '</td>'
             + '<td class="num">' + fmtFc(p.prix_unitaire) + '</td>'
@@ -1218,38 +1575,43 @@
             + '</tr>';
         }).join('');
 
-        html += '<details style="margin-bottom:.5rem;border:1px solid var(--border,#e2e8f0);border-radius:8px;background:#f8fafc;"' + (idx === 0 ? ' open' : '') + '>'
-          + '<summary style="padding:.5rem .65rem;cursor:pointer;font-size:.85rem;display:flex;justify-content:space-between;align-items:center;gap:.5rem;">'
+        // ⚠️ Le montant affiché en en-tête est le TTC RÉELLEMENT FACTURÉ
+        // (somme des `line_ht` des produits), pas le `montant` brut stocké
+        // (qty × prix HT). Sans cela, l'en-tête annonce 2 000 000 Fc et
+        // le tableau juste en dessous totalise 2 100 000 Fc : deux chiffres
+        // différents pour la même ligne, dans la même fenêtre.
+        var venteTtc = produits.length > 0 ? totalCalcule : (parseFloat(vente.montant) || 0);
+
+        html += '<details class="hft-details"' + (idx === 0 ? ' open' : '') + '>'
+          + '<summary>'
           + '<span><strong>' + escapeHtml(vente.numero || ('Vente #' + vente.vente_id)) + '</strong>'
-          + ' <span style="color:var(--muted);font-size:.75rem;">· ' + escapeHtml(vente.date || '') + '</span>'
-          + '</span>'
-          + '<span style="font-weight:700;color:#0B5E88;">' + fmtFc(vente.montant) + '</span>'
+          + ' <span style="font-weight:400;font-size:.76rem;">· ' + escapeHtml(vente.date || '') + '</span></span>'
+          + '<span style="margin-left:auto;font-weight:700;color:var(--foreground);">' + fmtFc(venteTtc) + '</span>'
           + '</summary>'
+          + '<div class="hft-details-body">'
           + (produits.length > 0
-            ? '<div style="padding:.25rem .65rem .65rem .65rem;">'
-            + '<table class="hotel-ft-table" style="font-size:.78rem;">'
+            ? '<table class="hft-table" style="font-size:.78rem;">'
             + '<thead><tr><th>Produit</th><th class="num">Qté</th><th class="num">PU</th><th class="num">Total</th></tr></thead>'
             + '<tbody>' + rowsHtml + '</tbody>'
             + '<tfoot><tr><td colspan="3" style="text-align:right;font-weight:600;">Sous-total vente</td><td class="num" style="font-weight:700;">' + fmtFc(totalCalcule) + '</td></tr></tfoot>'
             + '</table>'
-            + '</div>'
-            : '<div style="padding:.25rem .65rem .65rem .65rem;font-style:italic;color:var(--muted);font-size:.78rem;">Aucun détail produit (vente legacy).</div>')
+            : '<div class="hft-empty">Aucun détail produit (vente legacy).</div>')
+          + '</div>'
           + '</details>';
       });
     }
 
     // 2) Extras manuels : conservés à leur place, format inchangé
     if (extrasManuels.length > 0) {
-      html += '<div style="font-size:.75rem;font-weight:600;color:var(--muted);text-transform:uppercase;margin:.75rem 0 .35rem 0;">Extras manuels (saisis ici)</div>';
       var rowsM = extrasManuels.map(function (x) {
         return '<tr><td>' + escapeHtml(x.description) + '</td><td class="num">' + fmtFc(x.montant) + '</td></tr>';
       }).join('');
-      html += '<table class="hotel-ft-table"><thead><tr><th>Description</th><th class="num">Montant</th></tr></thead><tbody>' + rowsM + '</tbody></table>';
+      html += '<table class="hft-table" style="margin-top:.6rem;"><thead><tr><th>Description</th><th class="num">Montant</th></tr></thead><tbody>' + rowsM + '</tbody></table>';
     }
 
     // 3) Aucun extra du tout
     if (!html) {
-      html = '<div style="font-size:.85rem;color:var(--muted);font-style:italic;">Aucun extra enregistré pour ce séjour.</div>';
+      html = '<div class="hft-empty">Aucun extra enregistré pour ce séjour.</div>';
     }
 
     exWrap.innerHTML = html;
@@ -1529,6 +1891,7 @@
       '<div style="font-size:11px; color:#333; margin-top:4px;">Date : ' + now + '</div>' +
       '<div class="thank-you">Merci de votre séjour !</div>' +
       '<div style="margin-top:5px; font-size:9px; font-style:italic;">---Powered By Osat---</div>' +
+      '<div style="margin-top:2px; font-size:9px; font-style:italic;">' + window.OsatBranding.supportPhoneHtml() + '</div>' +
       '</div></div>';
 
     var previewContent = $('preview-content');
@@ -2201,6 +2564,7 @@
       '<div style="font-size:11px; color:#333; margin-top:4px;">Date : ' + now + '</div>' +
       '<div class="thank-you">Merci de votre séjour !</div>' +
       '<div style="margin-top:5px; font-size:9px; font-style:italic;">---Powered By Osat---</div>' +
+      '<div style="margin-top:2px; font-size:9px; font-style:italic;">' + window.OsatBranding.supportPhoneHtml() + '</div>' +
       '</div></div>';
 
     var receiptContent = $('receipt-content');
@@ -2231,7 +2595,36 @@
   // exposition window.cancelExistingFacture ont été supprimées — l'annulation
   // de facture n'est plus autorisée depuis l'UI de /hotel/facturation.
 
-  // Init
+  // ── Init ───────────────────────────────────────────────────────────────
+  // Le thème doit être appliqué AVANT le premier rendu : `theme.js` pose
+  // les variables CSS sur `<html>` de façon asynchrone (fetch du thème
+  // sauvegardé). On lit donc la variante réelle au DOMContentLoaded et on
+  // observe les changements de thème ensuite.
+  function hftInitTheme() {
+    hftAppliquerTheme();
+    if (window.MutationObserver) {
+      var observer = new MutationObserver(function () {
+        hftAppliquerTheme();
+      });
+      observer.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['style'],
+      });
+    }
+  }
+
+  // ⚠️ Le script est chargé en fin de `<body>` : `document.readyState` est
+  //    déjà 'interactive'/'complete' à son exécution. Un
+  //    `addEventListener('DOMContentLoaded', …)` NE SE DÉCLENCHE donc
+  //    JAMAIS ici — l'événement est déjà passé. C'est ce qui laissait la
+  //    page sans accent dérivé (le listener était mort).
+  //    On applique donc directement, ET on réarme sur DOMContentLoaded
+  //    pour le cas où le script serait un jour chargé en `<head>`.
+  hftInitTheme();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', hftInitTheme);
+  }
+
   var urlSejourId = parseInt(new URL(window.location.href).searchParams.get('sejour_id') || '0', 10);
   if (urlSejourId > 0) loadSejour(urlSejourId);
 
