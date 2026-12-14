@@ -65,9 +65,27 @@ class CaisseBrouillonController extends Controller
 
         $limit = min(200, max(1, (int)($_GET['limit'] ?? 100)));
 
+        // ⚠️ FILTRE « LES N DERNIERS JOURS » (défaut : 2 jours).
+        //
+        //    Le caissier voit essentiellement ses brouillons du jour et de la
+        //    veille. Sans ce filtre, la liste s'allonge avec les vieux
+        //    brouillons (la purge automatique ne supprime qu'au bout de
+        //    30 jours, cf. `CaisseBrouillon::PURGE_JOURS`).
+        //
+        //    La borne est appliquée CÔTÉ SERVEUR (et non dans le
+        //    navigateur) : sinon le badge « N brouillons » et la liste
+        //    affichée ne correspondraient pas.
+        //
+        //    `0` = pas de filtre (tout afficher). `null` (paramètre absent)
+        //    = le défaut de 2 jours.
+        $depuisJours = 2;
+        if (isset($_GET['depuis_jours'])) {
+            $depuisJours = max(0, min(365, (int)$_GET['depuis_jours']));
+        }
+
         try {
             $model = new CaisseBrouillon();
-            $rows = $model->listForShop($shopId, null, $status, $limit);
+            $rows = $model->listForShop($shopId, null, $status, $limit, $depuisJours);
         } catch (\Throwable $e) {
             error_log('[caisse-brouillons] list error: ' . $e->getMessage());
             $this->jsonOut(['success' => false, 'message' => 'Erreur lors du chargement des brouillons.'], 500);
@@ -95,7 +113,11 @@ class CaisseBrouillonController extends Controller
             ];
         }, $rows);
 
-        $this->jsonOut(['success' => true, 'data' => $data]);
+        $this->jsonOut([
+            'success'      => true,
+            'data'         => $data,
+            'depuis_jours' => $depuisJours,
+        ]);
     }
 
     /**
@@ -103,6 +125,10 @@ class CaisseBrouillonController extends Controller
      *
      * Nombre de brouillons 'ouvert' de l'utilisateur courant. Sert au badge
      * affiché sur le bouton « Brouillons » de la caisse.
+     *
+     * ⚠️ Le badge applique le MÊME filtre de période que la liste
+     *    (`?depuis_jours=`, défaut 2 jours) : un badge qui annonce 5
+     *    brouillons alors que le modal n'en montre aucun est trompeur.
      */
     public function compteur(): void
     {
@@ -110,16 +136,26 @@ class CaisseBrouillonController extends Controller
             return;
         }
 
+        // Même défaut et même borne que `index()` (cf. §FILTRE).
+        $depuisJours = 2;
+        if (isset($_GET['depuis_jours'])) {
+            $depuisJours = max(0, min(365, (int)$_GET['depuis_jours']));
+        }
+
         try {
             $model = new CaisseBrouillon();
-            $count = $model->countOpen($this->shopScope(), $this->currentUserId());
+            // ⚠️ MÊME PÉRIMÈTRE QUE LA LISTE (`index()`) : toute la
+            //    boutique, pas seulement l'utilisateur courant. Sinon le
+            //    badge annonce « 2 brouillons » alors que le modal en
+            //    montre 5 (ceux des collègues sont listés aussi).
+            $count = $model->countOpen($this->shopScope(), null, $depuisJours);
         } catch (\Throwable $e) {
             error_log('[caisse-brouillons] counter error: ' . $e->getMessage());
             $this->jsonOut(['success' => false, 'message' => 'Erreur.'], 500);
             return;
         }
 
-        $this->jsonOut(['success' => true, 'count' => $count]);
+        $this->jsonOut(['success' => true, 'count' => $count, 'depuis_jours' => $depuisJours]);
     }
 
     /**
