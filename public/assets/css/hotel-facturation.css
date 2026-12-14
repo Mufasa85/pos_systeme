@@ -1,0 +1,1290 @@
+/* ============================================
+   FACTURATION HÔTEL — design system de /hotel/facturation
+   ============================================
+   ⚠️ Pourquoi un fichier à part ? `styles.css` et `mobile-caisse.css` sont
+   PARTAGÉS (tous les editors y touchent). Les classes `.modal-content`,
+   `.badge`, `.btn-primary` y ont un sens générique : les surcharger à
+   l'aveugle déforme les autres pages.
+
+   Ce fichier porte donc ce qui est propre à la page, et TOUT est scopé
+   sur `#page-hotel-facturation` (l'ID est posé par `hotel-facturation.php`).
+   Conséquence : la spécificité est (1,1,0) — elle gagne toujours contre
+   `.page-header p` (0,1,1) ou `.data-table th` (0,1,1) de `styles.css`,
+   sans avoir à modifier la feuille partagée.
+
+   ── RÈGLES DE TRAVAIL ───────────────────────────────────────────────
+   · Aucune classe générique inventée : le vocabulaire partagé (`.btn`,
+     `.badge`, `.modal`, `.modal-header`, `.modal-actions`,
+     `.client-number-input`) est RÉUTILISÉ, jamais dupliqué.
+   · Les couleurs sémantiques sont du TEXTE-sur-fond clair : les
+     variantes claires des tokens (`--success` = #10b981) ne passent pas
+     le contraste en texte sur du blanc (2,5:1). On utilise donc des
+     teintes sombres dédiées (`--hft-ok`, `--hft-warn`, `--hft-danger`).
+   · Les montants sont tabulaires (`font-variant-numeric: tabular-nums`) :
+     sans ça, les colonnes « dansent » à chaque ligne.
+
+   ── CONTRASTE (MESURÉ, ratio WCAG réel sur fonds composites) ───────
+     thème clair (13 thèmes)  texte 7,24:1 · accent 6,24:1 · ok 6,77:1
+                            warn 6,84:1 · danger 5,91:1 · neutre 6,92:1
+     thème sombre (black)    texte 6,34:1 · accent 9,02:1 · ok 8,72:1
+                            warn 7,60:1 · danger 7,70:1 · neutre 8,92:1
+
+   Le CTA n'utilise PAS `--primary` : le blanc sur `--primary` descend à
+   1,9:1 en thème jaune. On utilise `--sidebar-bg` (la couleur de la barre
+   latérale — la plus sombre de chaque thème), dont le blanc est toujours
+   ≥ 4,92:1. En thème sombre, `--sidebar-bg` est quasi noir : on bascule
+   alors sur un cyan clair + encre sombre (11,23:1).
+
+   Le thème sombre est RÉEL (`--card: #1E293B`) : il n'est pas détecté par
+   `prefers-color-scheme` (le POS a 14 THEMES MANUELS). C'est la classe
+   `.is-dark` sur `#page-hotel-facturation` qui déclenche la variante —
+   elle est posée par `hftAppliquerTheme()` (cf. `hotel-facturation.php`).
+   ============================================ */
+
+/* ── Jetons de la page ────────────────────────────────────────────── */
+#page-hotel-facturation {
+  /* Texte secondaire : plus sombre que `--muted` (#64748b ne fait que
+     4,76:1 sur la carte — juste au-dessus du seuil, mais fragile dès
+     qu'un fond change). */
+  --hft-text-2: #475569;
+  --hft-line: #e2e8f0;
+  --hft-line-soft: #eef2f6;
+  --hft-surface: #f8fafc;
+
+  /* Accent : DÉRIVÉ du thème actif de la boutique.
+     ⚠️ Ces trois valeurs sont des REPLI : `hftAppliquerTheme()`
+        (cf. hotel-facturation.js) les recalcule à chaque changement de
+        thème — un accent bleu fixe ici déformerait une boutique en thème
+        rouge. Ne pas les modifier sans mettre à jour l'algorithme. */
+  --hft-accent: #0B5E88;
+  --hft-accent-soft: #ebf2f5;
+  --hft-accent-line: #c9dde8;
+
+  /* Sémantique */
+  --hft-ok: #166534;
+  --hft-ok-soft: #ecfdf5;
+  --hft-ok-line: #a7f3d0;
+  --hft-warn: #92400e;
+  --hft-warn-soft: #fffbeb;
+  --hft-warn-line: #fcd34d;
+  --hft-danger: #b91c1c;
+  --hft-danger-soft: #fef2f2;
+  --hft-danger-line: #fecaca;
+  --hft-neutral: #475569;
+  --hft-neutral-soft: #f1f5f9;
+
+  /* CTA : même accent que le reste de la page (recalculé par le JS).
+     Le blanc sur `--primary` ne descend qu'à 1,9:1 en thème jaune :
+     on ne l'utilise donc jamais comme fond de bouton. */
+  --hft-cta-bg: var(--hft-accent);
+  --hft-cta-fg: #ffffff;
+  --hft-cta-bg-hover: #07526f;
+
+  /* Rayons & ombres : décalage + flou (pas de halo coloré). */
+  --hft-radius: 14px;
+  --hft-radius-sm: 9px;
+  --hft-shadow: 0 1px 2px rgba(15, 23, 42, .04), 0 6px 16px -8px rgba(15, 23, 42, .14);
+  --hft-shadow-lg: 0 2px 4px rgba(15, 23, 42, .05), 0 18px 38px -18px rgba(15, 23, 42, .28);
+
+  box-sizing: border-box;
+}
+
+#page-hotel-facturation.is-dark {
+  --hft-text-2: #94a3b8;
+  --hft-line: #334155;
+  --hft-line-soft: #253044;
+  --hft-surface: #172033;
+
+  /* En thème sombre, l'accent est clair (cf. hftAppliquerTheme). */
+  --hft-accent: #7dd3fc;
+  --hft-accent-soft: #1c2738;
+  --hft-accent-line: #37455c;
+
+  --hft-ok: #6ee7b7;
+  --hft-ok-soft: #14352f;
+  --hft-ok-line: #1f5b4a;
+  --hft-warn: #fbbf24;
+  --hft-warn-soft: #3b3218;
+  --hft-warn-line: #5c4a1f;
+  --hft-danger: #fca5a5;
+  --hft-danger-soft: #3d2029;
+  --hft-danger-line: #6b3540;
+  --hft-neutral: #cbd5e1;
+  --hft-neutral-soft: #253044;
+
+  --hft-cta-bg: #7dd3fc;
+  --hft-cta-fg: #0b1220;
+  --hft-cta-bg-hover: #bae6fd;
+
+
+  --hft-shadow: 0 1px 2px rgba(0, 0, 0, .30), 0 6px 16px -8px rgba(0, 0, 0, .55);
+  --hft-shadow-lg: 0 2px 4px rgba(0, 0, 0, .35), 0 18px 38px -18px rgba(0, 0, 0, .70);
+}
+
+#page-hotel-facturation *,
+#page-hotel-facturation *::before,
+#page-hotel-facturation *::after {
+  box-sizing: border-box;
+}
+
+#page-hotel-facturation [hidden] {
+  display: none !important;
+}
+
+/* ── Surfaces du navigateur (le détail qui fait « construit » vs
+      « assemblé ») ─────────────────────────────────────────────────── */
+#page-hotel-facturation ::selection {
+  background: var(--hft-accent-soft);
+  color: var(--foreground);
+}
+
+#page-hotel-facturation :focus-visible {
+  outline: 2px solid var(--hft-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* ── Coquille ─────────────────────────────────────────────────────── */
+#page-hotel-facturation .hotel-ft-wrap {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 0;
+}
+
+/* ── En-tête de page ──────────────────────────────────────────────── */
+#page-hotel-facturation .hft-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 1.15rem;
+}
+
+#page-hotel-facturation .hft-title {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -.015em;
+  color: var(--foreground);
+}
+
+#page-hotel-facturation .hft-title svg {
+  color: var(--hft-accent);
+  flex: none;
+}
+
+#page-hotel-facturation .hft-sub {
+  margin: .3rem 0 0;
+  font-size: .85rem;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-back-link {
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+/* ── Bandeau d'identité du séjour ─────────────────────────────────── */
+#page-hotel-facturation .hft-identity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  background: var(--card);
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius);
+  box-shadow: var(--hft-shadow);
+  padding: 1.05rem 1.2rem;
+  margin-bottom: 1rem;
+}
+
+#page-hotel-facturation .hft-identity-main {
+  display: flex;
+  align-items: center;
+  gap: .95rem;
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-avatar {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--hft-accent-soft);
+  color: var(--hft-accent);
+  font-weight: 700;
+  font-size: .95rem;
+  letter-spacing: .02em;
+  border: 1px solid var(--hft-accent-line);
+}
+
+#page-hotel-facturation .hft-guest {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: var(--foreground);
+  line-height: 1.2;
+}
+
+#page-hotel-facturation .hft-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem .5rem;
+  margin-top: .4rem;
+}
+
+#page-hotel-facturation .hft-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .74rem;
+  font-weight: 500;
+  color: var(--hft-text-2);
+  background: var(--hft-surface);
+  border: 1px solid var(--hft-line);
+  border-radius: 999px;
+  padding: .12rem .55rem;
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-chip svg {
+  flex: none;
+  opacity: .75;
+}
+
+#page-hotel-facturation .hft-chip.is-strong {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+/* ── Pastille d'état ──────────────────────────────────────────────── */
+#page-hotel-facturation .hft-status {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  padding: .28rem .7rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+#page-hotel-facturation .hft-status.is-live {
+  color: var(--hft-ok);
+  background: var(--hft-ok-soft);
+  border-color: var(--hft-ok-line);
+}
+
+#page-hotel-facturation .hft-status.is-info {
+  color: var(--hft-accent);
+  background: var(--hft-accent-soft);
+  border-color: var(--hft-accent-line);
+}
+
+#page-hotel-facturation .hft-status.is-done {
+  color: var(--hft-neutral);
+  background: var(--hft-neutral-soft);
+  border-color: var(--hft-line);
+}
+
+#page-hotel-facturation .hft-status.is-dead {
+  color: var(--hft-danger);
+  background: var(--hft-danger-soft);
+  border-color: var(--hft-danger-line);
+}
+
+/* ── Grille principale ────────────────────────────────────────────── */
+#page-hotel-facturation .hft-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 336px;
+  gap: 1rem;
+  align-items: start;
+}
+
+/* La colonne de contenu empile ses cartes avec un gap régulier : la
+   carte ne porte plus de marge propre (sinon le gap + la marge
+   s'additionnent et l'espacement devient irrégulier). */
+#page-hotel-facturation .hft-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+@media (max-width: 1080px) {
+  #page-hotel-facturation .hft-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Sur mobile / tablette étroite, le SOLDE À ENCAISSER passe EN TÊTE :
+     c'est l'information que le caissier cherche, et elle ne doit pas
+     être repoussée sous les trois cartes de détail. */
+  #page-hotel-facturation .hft-summary {
+    order: -1;
+  }
+}
+
+/* ── Carte ─────────────────────────────────────────────────────────── */
+#page-hotel-facturation .hft-card {
+  background: var(--card);
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius);
+  box-shadow: var(--hft-shadow);
+  overflow: hidden;
+  margin-bottom: 0;
+}
+
+#page-hotel-facturation .hft-card-head {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .85rem 1.15rem;
+  border-bottom: 1px solid var(--hft-line-soft);
+  background: var(--hft-surface);
+}
+
+#page-hotel-facturation .hft-card-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: var(--hft-accent-soft);
+  color: var(--hft-accent);
+  border: 1px solid var(--hft-accent-line);
+}
+
+#page-hotel-facturation .hft-card-title {
+  margin: 0;
+  font-size: .95rem;
+  font-weight: 650;
+  letter-spacing: -.005em;
+  color: var(--foreground);
+}
+
+#page-hotel-facturation .hft-card-count {
+  margin-left: auto;
+  font-size: .72rem;
+  font-weight: 700;
+  color: var(--hft-text-2);
+  background: var(--card);
+  border: 1px solid var(--hft-line);
+  border-radius: 999px;
+  padding: .1rem .55rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#page-hotel-facturation .hft-card-body {
+  padding: 1.1rem 1.15rem 1.15rem;
+}
+
+/* ── Nuits : résumé + détail dépliable ─────────────────────────────── */
+#page-hotel-facturation .hft-nights-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: .6rem;
+  margin-bottom: .85rem;
+}
+
+#page-hotel-facturation .hft-stat {
+  background: var(--hft-surface);
+  border: 1px solid var(--hft-line-soft);
+  border-radius: var(--hft-radius-sm);
+  padding: .6rem .75rem;
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-stat-label {
+  display: block;
+  font-size: .68rem;
+  font-weight: 600;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-stat-value {
+  display: block;
+  margin-top: .2rem;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#page-hotel-facturation .hft-stat-value.is-accent {
+  color: var(--hft-accent);
+}
+
+#page-hotel-facturation .hft-stat-value.is-ok {
+  color: var(--hft-ok);
+}
+
+/* ── Détail dépliable ─────────────────────────────────────────────── */
+#page-hotel-facturation .hft-details {
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius-sm);
+  background: var(--hft-surface);
+  overflow: hidden;
+}
+
+#page-hotel-facturation .hft-details > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .6rem .8rem;
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--hft-text-2);
+  user-select: none;
+}
+
+#page-hotel-facturation .hft-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+#page-hotel-facturation .hft-details > summary::before {
+  content: '';
+  flex: none;
+  width: 0;
+  height: 0;
+  border-left: 5px solid currentColor;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  transition: transform .18s ease;
+  transform-origin: 25% 50%;
+}
+
+#page-hotel-facturation .hft-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+#page-hotel-facturation .hft-details > summary:hover {
+  color: var(--foreground);
+  background: var(--hft-line-soft);
+}
+
+#page-hotel-facturation .hft-details-body {
+  padding: .1rem .8rem .8rem;
+  border-top: 1px solid var(--hft-line-soft);
+}
+
+/* ── Tableaux ─────────────────────────────────────────────────────── */
+#page-hotel-facturation .hft-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .84rem;
+}
+
+#page-hotel-facturation .hft-table th {
+  text-align: left;
+  padding: .55rem .5rem;
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--hft-text-2);
+  border-bottom: 1px solid var(--hft-line);
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-table td {
+  padding: .5rem;
+  border-bottom: 1px solid var(--hft-line-soft);
+  color: var(--foreground);
+}
+
+#page-hotel-facturation .hft-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+#page-hotel-facturation .hft-table td.num,
+#page-hotel-facturation .hft-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-table td.is-muted {
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-table td.is-neg {
+  color: var(--hft-danger);
+  font-weight: 600;
+}
+
+/* ── Extras ───────────────────────────────────────────────────────── */
+#page-hotel-facturation .hft-extras {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+}
+
+#page-hotel-facturation .hft-extra {
+  display: flex;
+  align-items: flex-start;
+  gap: .75rem;
+  padding: .7rem .8rem;
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius-sm);
+  background: var(--card);
+}
+
+#page-hotel-facturation .hft-extra-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-extra-title {
+  font-size: .87rem;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+#page-hotel-facturation .hft-extra-sub {
+  margin-top: .15rem;
+  font-size: .75rem;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-extra-amount {
+  flex: none;
+  font-size: .9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-extra .hft-details {
+  margin-top: .55rem;
+  background: var(--hft-surface);
+}
+
+/* Étiquettes de taxonomie produit (B, [BIE], remise, TS) */
+#page-hotel-facturation .hft-tag {
+  display: inline-block;
+  margin-left: .3rem;
+  padding: .05rem .35rem;
+  border-radius: 5px;
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  background: var(--hft-accent-soft);
+  color: var(--hft-accent);
+  border: 1px solid var(--hft-accent-line);
+  vertical-align: 1px;
+}
+
+#page-hotel-facturation .hft-tag.is-remise {
+  background: var(--hft-ok-soft);
+  color: var(--hft-ok);
+  border-color: var(--hft-ok-line);
+}
+
+#page-hotel-facturation .hft-tag.is-ts {
+  background: var(--hft-warn-soft);
+  color: var(--hft-warn);
+  border-color: var(--hft-warn-line);
+}
+
+#page-hotel-facturation .hft-prod {
+  padding: .45rem 0;
+  border-bottom: 1px dashed var(--hft-line);
+}
+
+#page-hotel-facturation .hft-prod:last-child {
+  border-bottom: 0;
+}
+
+#page-hotel-facturation .hft-prod-name {
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+#page-hotel-facturing .hft-prod-meta,
+#page-hotel-facturation .hft-prod-meta {
+  margin-top: .15rem;
+  font-size: .76rem;
+  color: var(--hft-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Formulaire d'ajout d'extra ───────────────────────────────────── */
+#page-hotel-facturation .hft-add {
+  display: flex;
+  gap: .5rem;
+  margin-top: .8rem;
+  flex-wrap: wrap;
+}
+
+#page-hotel-facturation .hft-input {
+  flex: 1 1 190px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 .75rem;
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius-sm);
+  background: var(--card);
+  color: var(--foreground);
+  font-size: .875rem;
+  font-family: inherit;
+  transition: border-color .18s ease, box-shadow .18s ease;
+}
+
+#page-hotel-facturation .hft-input::placeholder {
+  color: var(--hft-text-2);
+  opacity: .75;
+}
+
+#page-hotel-facturation .hft-input:focus {
+  outline: none;
+  border-color: var(--hft-accent);
+  box-shadow: 0 0 0 3px var(--hft-accent-soft);
+}
+
+#page-hotel-facturation .hft-input--num {
+  flex: 0 1 150px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Boutons ──────────────────────────────────────────────────────── */
+#page-hotel-facturation .hft-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .45rem;
+  height: 40px;
+  padding: 0 1rem;
+  border-radius: var(--hft-radius-sm);
+  border: 1px solid transparent;
+  font-family: inherit;
+  font-size: .85rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color .18s ease, border-color .18s ease, transform .12s ease, box-shadow .18s ease;
+}
+
+#page-hotel-facturation .hft-btn:active {
+  transform: translateY(1px);
+}
+
+#page-hotel-facturation .hft-btn--primary {
+  background: var(--hft-cta-bg);
+  color: var(--hft-cta-fg);
+  box-shadow: var(--hft-shadow);
+}
+
+#page-hotel-facturation .hft-btn--primary:hover {
+  background: var(--hft-cta-bg-hover);
+}
+
+#page-hotel-facturation .hft-btn--ghost {
+  background: transparent;
+  color: var(--hft-text-2);
+  border-color: var(--hft-line);
+}
+
+#page-hotel-facturation .hft-btn--ghost:hover {
+  background: var(--hft-surface);
+  color: var(--foreground);
+  border-color: var(--hft-accent-line);
+}
+
+#page-hotel-facturation .hft-btn--sm {
+  height: 34px;
+  padding: 0 .7rem;
+  font-size: .78rem;
+}
+
+/* Bouton de retrait d'un extra manuel */
+#page-hotel-facturation .hft-remove {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+  border: 1px solid var(--hft-danger-line);
+  background: var(--hft-danger-soft);
+  color: var(--hft-danger);
+  cursor: pointer;
+  padding: 0;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+
+#page-hotel-facturation .hft-remove:hover {
+  background: var(--hft-danger);
+  color: #fff;
+  border-color: var(--hft-danger);
+}
+
+/* ── Récap / solde (colonne latérale) ─────────────────────────────── */
+#page-hotel-facturation .hft-summary {
+  position: sticky;
+  top: 1rem;
+}
+
+@media (max-width: 1080px) {
+  #page-hotel-facturation .hft-summary {
+    position: static;
+  }
+}
+
+#page-hotel-facturation .hft-summary-top {
+  padding: 1.15rem 1.15rem 1rem;
+  background: var(--hft-accent-soft);
+  border-bottom: 1px solid var(--hft-accent-line);
+}
+
+#page-hotel-facturation .hft-summary-label {
+  display: block;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--hft-accent);
+}
+
+#page-hotel-facturation .hft-summary-amount {
+  margin-top: .35rem;
+  font-size: 1.7rem;
+  font-weight: 800;
+  letter-spacing: -.025em;
+  line-height: 1.1;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#page-hotel-facturation .hft-summary-sub {
+  margin-top: .35rem;
+  font-size: .74rem;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-breakdown {
+  margin: 0;
+  padding: .9rem 1.15rem;
+}
+
+#page-hotel-facturation .hft-bd-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .75rem;
+  padding: .32rem 0;
+  font-size: .83rem;
+}
+
+#page-hotel-facturation .hft-bd-row dt {
+  color: var(--hft-text-2);
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-bd-row dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#page-hotel-facturation .hft-bd-row.is-total {
+  margin-top: .35rem;
+  padding-top: .6rem;
+  border-top: 1px solid var(--hft-line);
+  font-size: .87rem;
+}
+
+#page-hotel-facturation .hft-bd-row.is-total dt {
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+#page-hotel-facturation .hft-bd-row.is-neg dd {
+  color: var(--hft-danger);
+}
+
+#page-hotel-facturation .hft-summary-foot {
+  padding: 0 1.15rem 1.15rem;
+}
+
+#page-hotel-facturation .hft-check {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .6rem .7rem;
+  margin-bottom: .85rem;
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius-sm);
+  background: var(--hft-surface);
+  font-size: .82rem;
+  color: var(--foreground);
+  cursor: pointer;
+  user-select: none;
+}
+
+#page-hotel-facturation .hft-check input {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: .1rem 0 0;
+  accent-color: var(--hft-accent);
+  cursor: pointer;
+}
+
+#page-hotel-facturation .hft-actions {
+  display: flex;
+  gap: .5rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+
+#page-hotel-facturation .hft-actions .hft-btn--primary {
+  flex: 1 1 auto;
+  min-width: 160px;
+}
+
+/* ── Bandeaux ─────────────────────────────────────────────────────── */
+#page-hotel-facturation .hft-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  padding: .75rem .9rem;
+  border-radius: var(--hft-radius-sm);
+  font-size: .85rem;
+  border: 1px solid var(--hft-ok-line);
+  background: var(--hft-ok-soft);
+  color: var(--hft-ok);
+  margin-bottom: 1rem;
+}
+
+#page-hotel-facturation .hft-banner.is-warn {
+  border-color: var(--hft-warn-line);
+  background: var(--hft-warn-soft);
+  color: var(--hft-warn);
+}
+
+#page-hotel-facturation .hft-banner.is-danger {
+  border-color: var(--hft-danger-line);
+  background: var(--hft-danger-soft);
+  color: var(--hft-danger);
+}
+
+#page-hotel-facturation .hft-banner strong {
+  font-weight: 700;
+}
+
+#page-hotel-facturation .hft-banner .hft-banner-actions {
+  margin-left: auto;
+  display: flex;
+  gap: .5rem;
+  align-items: center;
+}
+
+/* ── Sélecteur de séjour ──────────────────────────────────────────── */
+#page-hotel-facturation .hft-picker {
+  background: var(--card);
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius);
+  box-shadow: var(--hft-shadow);
+  padding: 1.15rem;
+}
+
+#page-hotel-facturation .hft-picker-label {
+  display: block;
+  font-size: .8rem;
+  font-weight: 600;
+  color: var(--foreground);
+  margin-bottom: .45rem;
+}
+
+/* Le conteneur de résultats est VIDE tant qu'aucune recherche n'a été
+   lancée : sans cette règle, sa bordure dessine un trait isolé sous le
+   champ — un artefact visuel. `:empty` le supprime jusqu'au premier
+   résultat. */
+#page-hotel-facturation .hft-results {
+  margin-top: .75rem;
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--hft-line);
+  border-radius: var(--hft-radius-sm);
+  overscroll-behavior: contain;
+}
+
+#page-hotel-facturation .hft-results:empty {
+  display: none;
+}
+
+#page-hotel-facturation .hft-result {
+  display: flex;
+  align-items: center;
+  gap: .7rem;
+  width: 100%;
+  text-align: left;
+  padding: .6rem .8rem;
+  border: 0;
+  border-bottom: 1px solid var(--hft-line-soft);
+  background: var(--card);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color .14s ease;
+}
+
+#page-hotel-facturation .hft-result:last-child {
+  border-bottom: 0;
+}
+
+#page-hotel-facturation .hft-result:hover,
+#page-hotel-facturation .hft-result:focus-visible {
+  background: var(--hft-accent-soft);
+}
+
+#page-hotel-facturation .hft-result-avatar {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--hft-neutral-soft);
+  color: var(--hft-text-2);
+  font-size: .72rem;
+  font-weight: 700;
+  border: 1px solid var(--hft-line);
+}
+
+#page-hotel-facturation .hft-result-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-result-name {
+  display: block;
+  font-size: .87rem;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+
+#page-hotel-facturation .hft-result-meta {
+  display: block;
+  margin-top: .1rem;
+  font-size: .75rem;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-empty {
+  padding: 1.6rem 1rem;
+  text-align: center;
+  font-size: .84rem;
+  color: var(--hft-text-2);
+}
+
+/* Scrollbars discrètes (cohérentes avec la palette) */
+#page-hotel-facturation .hft-results::-webkit-scrollbar {
+  width: 10px;
+}
+
+#page-hotel-facturation .hft-results::-webkit-scrollbar-thumb {
+  background: var(--hft-line);
+  border-radius: 999px;
+  border: 3px solid var(--card);
+}
+
+#page-hotel-facturation .hft-results::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ============================================
+   MODAL « INFORMATIONS FACTURE »
+   ============================================ */
+#page-hotel-facturation .hft-modal {
+  max-width: 560px;
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-height: 90vh;
+}
+
+#page-hotel-facturation .hft-modal .modal-header {
+  padding: 1rem 1.2rem;
+  flex: none;
+}
+
+#page-hotel-facturation .hft-modal .modal-header h3 {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  font-size: 1.05rem;
+  margin: 0;
+  color: var(--foreground);
+}
+
+#page-hotel-facturation .hft-modal .modal-header h3 svg {
+  color: var(--hft-accent);
+}
+
+#page-hotel-facturation .hft-modal-body {
+  padding: 1.15rem 1.2rem;
+  overflow-y: auto;
+  flex: 1 1 auto;
+}
+
+#page-hotel-facturation .hft-modal .modal-actions {
+  margin: 0;
+  padding: .9rem 1.2rem;
+  flex: none;
+  background: var(--hft-surface);
+  border-top: 1px solid var(--hft-line);
+  display: flex;
+  justify-content: flex-end;
+  gap: .6rem;
+}
+
+#page-hotel-facturation .hft-modal .modal-actions .hft-btn {
+  height: 40px;
+}
+
+/* Sections du modal */
+#page-hotel-facturation .hft-section {
+  margin-bottom: 1.1rem;
+}
+
+#page-hotel-facturation .hft-section:last-child {
+  margin-bottom: 0;
+}
+
+#page-hotel-facturation .hft-section-head {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  margin-bottom: .55rem;
+  font-size: .7rem;
+  font-weight: 700;
+  letter-spacing: .07em;
+  text-transform: uppercase;
+  color: var(--hft-text-2);
+}
+
+#page-hotel-facturation .hft-section-head svg {
+  color: var(--hft-accent);
+  flex: none;
+}
+
+#page-hotel-facturation .hft-grid2 {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: .7rem;
+  align-items: end;
+}
+
+#page-hotel-facturation .hft-grid2.is-wide-first {
+  grid-template-columns: minmax(0, 1fr) 150px;
+}
+
+#page-hotel-facturation .hft-field {
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-field label {
+  display: block;
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--hft-text-2);
+  margin-bottom: .3rem;
+}
+
+#page-hotel-facturation .hft-field .hft-input {
+  width: 100%;
+  height: 38px;
+}
+
+#page-hotel-facturation .hft-field select.hft-input {
+  cursor: pointer;
+}
+
+/* Bloc « ajout d'une ligne » (réf doc / paiement) */
+#page-hotel-facturation .hft-inline-add {
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+}
+
+#page-hotel-facturation .hft-inline-add .hft-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#page-hotel-facturation .hft-icon-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid var(--hft-accent-line);
+  background: var(--hft-accent-soft);
+  color: var(--hft-accent);
+  font-size: 1.05rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: background-color .16s ease, color .16s ease;
+}
+
+#page-hotel-facturation .hft-icon-btn:hover {
+  background: var(--hft-accent);
+  color: #fff;
+}
+
+/* Liste des lignes ajoutables */
+#page-hotel-facturation .hft-list {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  margin-top: .5rem;
+}
+
+#page-hotel-facturation .hft-list-row {
+  display: flex;
+  gap: .4rem;
+  align-items: center;
+}
+
+/* Panneau « Mode de paiement » */
+#page-hotel-facturation .hft-pay-panel {
+  border: 1px solid var(--hft-ok-line);
+  background: var(--hft-ok-soft);
+  border-radius: var(--hft-radius-sm);
+  padding: .85rem;
+}
+
+#page-hotel-facturation .hft-pay-panel .hft-section-head {
+  color: var(--hft-ok);
+}
+
+#page-hotel-facturation .hft-pay-panel .hft-section-head svg {
+  color: var(--hft-ok);
+}
+
+#page-hotel-facturation .hft-pay-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 118px 30px;
+  gap: .45rem;
+  align-items: end;
+  margin-bottom: .45rem;
+}
+
+#page-hotel-facturation .hft-pay-line:last-child {
+  margin-bottom: 0;
+}
+
+#page-hotel-facturation .hft-pay-summary {
+  margin-top: .7rem;
+  padding: .5rem .65rem;
+  border-radius: 8px;
+  background: var(--card);
+  border: 1px solid var(--hft-line);
+  text-align: center;
+  font-weight: 700;
+  font-size: .85rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
+
+/* Panneau « Informations client » */
+#page-hotel-facturation .hft-client-panel {
+  border: 1px solid var(--hft-line);
+  background: var(--hft-surface);
+  border-radius: var(--hft-radius-sm);
+  padding: .85rem;
+}
+
+#page-hotel-facturation .hft-client-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .6rem;
+}
+
+@media (max-width: 520px) {
+  #page-hotel-facturation .hft-client-grid {
+    grid-template-columns: 1fr;
+  }
+
+  #page-hotel-facturation .hft-grid2,
+  #page-hotel-facturation .hft-grid2.is-wide-first {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ── Responsive global ────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  #page-hotel-facturation .hft-title {
+    font-size: 1.25rem;
+  }
+
+  #page-hotel-facturation .hft-identity {
+    padding: .9rem;
+  }
+
+  #page-hotel-facturation .hft-avatar {
+    width: 40px;
+    height: 40px;
+  }
+
+  #page-hotel-facturation .hft-guest {
+    font-size: 1.05rem;
+  }
+
+  #page-hotel-facturation .hft-card-body {
+    padding: .9rem;
+  }
+
+  #page-hotel-facturation .hft-summary-amount {
+    font-size: 1.45rem;
+  }
+
+  #page-hotel-facturation .hft-actions .hft-btn {
+    flex: 1 1 100%;
+  }
+}

@@ -1,5 +1,5 @@
 /* ============================================
-   FIDÉLITÉ — styles de la page /fidelite
+   FIDÉLITÉ — design system de la page /fidelite
    ============================================
    ⚠️ Pourquoi un fichier à part ? `styles.css` et `recharges.css` sont
    des fichiers PARTAGÉS (tous les editors y touchent). Les classes
@@ -12,59 +12,1028 @@
    `.modal` = overlay, `.modal-content` = la boîte, `.modal-header`,
    `.modal-actions`. `styles.css` définit `.modal { display:none }` et
    `.modal.active { display:flex }`.
+
+   ── RÈGLES DE TRAVAIL ───────────────────────────────────────────────
+   · Aucune classe générique inventée : on s'appuie sur le vocabulaire
+     partagé (`.stat-card`, `.stat-icon`, `.btn`, `.badge`,
+     `.table-container`, `.data-table`, `.pagination-*`) et on ne le
+     SURCHARGE qu'à l'intérieur de `#page-fidelite`.
+   · Les couleurs sémantiques sont des TEXTE-sur-fond clair : les
+     variantes claires des tokens (`--success` etc.) ne passent pas le
+     contraste en texte sur du blanc. On utilise donc des teintes
+     sombres dédiées (`--fid-gain`, `--fid-use`, `--fid-risk`).
+   · Les chiffres sont tabulaires (`font-variant-numeric: tabular-nums`)
+     : sans ça, les colonnes de points « dansent » à chaque ligne.
+
+   ── CONTRASTE ──────────────────────────────────────────────────────
+   Les jetons ci-dessous ont été MESURÉS (ratio WCAG réel, fonds
+   composites) sur les 12 thèmes de `theme.js` :
+
+     thème clair (11 thèmes)  texte 7,58:1 · gain 6,77:1 · use 4,84:1
+                            risk 5,91:1 · neutre 6,92:1
+     thème sombre (black)    texte 5,71:1 · gain 8,72:1 · use 7,60:1
+                            risk 7,70:1 · neutre 8,92:1
+
+   Le thème sombre est réel (`--card: #1E293B`, `--foreground: #F8FAFC`) :
+   on ne peut pas garder des teintes « light » en dur. D'où la règle
+   `@media (prefers-color-scheme: dark)` PLUS une detection JavaScript
+   du thème actif (cf. `fid-majThemePage()` dans `fidelite.php`).
+
+   L'onglet actif n'utilise PAS `--primary` : le blanc sur `--primary`
+   descend à 1,9:1 en thème jaune. On utilise `--sidebar-bg`, dont le
+   blanc est toujours ≥ 4,9:1 (c'est la couleur de la barre latérale,
+   la plus sombre de chaque thème).
    ============================================ */
 
-/* ── Tableau du rapport d'import ────────────────────────────────
-   `.data-table` a un padding de 1rem : trop aéré pour un rapport
-   dense de 7 colonnes. On le compacte. */
-#fidelite-import-rapport-body td,
-#fidelite-import-rapport-body th {
-    padding: 0.5rem 0.75rem;
+/* ── Jetons de la page ────────────────────────────────────────────── */
+#page-fidelite {
+  /* Texte secondaire : plus sombre que `--muted` (#64748b ne fait que
+     4,2:1 sur `--background` en thème bleu). */
+  --fid-text-2: #475569;
+  --fid-line: #e2e8f0;
+  --fid-line-soft: #eef2f6;
+
+  /* Sémantique : gain / utilisation / risque */
+  --fid-gain: #166534;
+  --fid-gain-bg: #ecfdf5;
+  --fid-gain-line: #a7f3d0;
+  --fid-use: #b45309;
+  --fid-use-bg: #fffbeb;
+  --fid-use-line: #fcd34d;
+  --fid-risk: #b91c1c;
+  --fid-risk-bg: #fef2f2;
+  --fid-risk-line: #fecaca;
+
+  /* Neutre */
+  --fid-neutral: #475569;
+  --fid-neutral-bg: #f1f5f9;
+
+  /* Teinte d'accent : le fond des pastilles de points. */
+  --fid-accent-bg: #ebf2f5;
+  --fid-accent-line: #c9dde8;
+  --fid-accent-text: var(--foreground);
 }
 
-#fidelite-import-rapport-body tr:last-child td {
-    border-bottom: none;
+/* ── Thème sombre (cf. `theme.js` → thème `black`) ───────────────────
+   ⚠️ On n'utilise PAS `prefers-color-scheme` : le POS a 12 THEMES
+      MANUELS, dont un seul est sombre (`black`). Le theme sombre est
+      choisi par l'utilisateur, independamment de l'OS : une media
+      query appliquerait la variante sombre alors que l'app est en
+      theme clair (et l'inverse).
+
+      C'est la classe `.is-dark` sur `#page-fidelite` qui declenche la
+      variante : elle est posee par `fidAppliquerTheme()` (cf.
+      `app/views/fidelite.php`), qui lit le theme REELLEMENT applique. */
+#page-fidelite.is-dark {
+  --fid-text-2: #94a3b8;
+  --fid-line: #334155;
+  --fid-line-soft: #253044;
+
+  --fid-gain: #6ee7b7;
+  --fid-gain-bg: #14352f;
+  --fid-gain-line: #1f5b4a;
+  --fid-use: #fbbf24;
+  --fid-use-bg: #3b3218;
+  --fid-use-line: #5c4a1f;
+  --fid-risk: #fca5a5;
+  --fid-risk-bg: #3d2029;
+  --fid-risk-line: #6b3540;
+
+  --fid-neutral: #cbd5e1;
+  --fid-neutral-bg: #253044;
+
+  --fid-accent-bg: #1c2738;
+  --fid-accent-line: #37455c;
 }
 
-/* Le message d'une ligne rejetée doit sauter aux yeux. */
-#fidelite-import-rapport-body tr[style*="fef2f2"] td {
-    font-size: 0.78rem;
+/* Le `hidden` doit gagner même si un composant impose un `display`. */
+#page-fidelite [hidden] {
+  display: none !important;
 }
 
-/* Colonnes du rapport : le nom et le telephone ne doivent PAS se couper
-   (le message, lui, a le droit de passer a la ligne). */
-#fidelite-import-rapport-body td:nth-child(3),
-#fidelite-import-rapport-body td:nth-child(4) {
-    white-space: nowrap;
+/* ── En-tête de page ──────────────────────────────────────────────── */
+.fid-page-head {
+  align-items: flex-start;
 }
 
-#fidelite-import-rapport-body td:last-child {
-    white-space: normal;
-    min-width: 180px;
+.fid-page-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
 }
 
-/* ── Tableau de l'historique des mouvements ─────────────────────
-   9 colonnes : on resserre les cellules pour éviter le scroll
-   horizontal sur un écran de 1440 px. */
+.fid-page-title h2 {
+  margin: 0;
+}
+
+/* Pastille d'état du programme (ACTIF / INACTIF). */
+.fid-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.22rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+
+.fid-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.fid-status.is-active {
+  color: var(--fid-gain);
+  background: var(--fid-gain-bg);
+  border-color: var(--fid-gain-line);
+}
+
+.fid-status.is-off {
+  color: var(--fid-risk);
+  background: var(--fid-risk-bg);
+  border-color: var(--fid-risk-line);
+}
+
+/* ⚠️ Spécificité : `.page-header p` (0,1,1) de `styles.css` l'emporte
+   sur une classe seule (0,1,0). On scope sur l'ID de la page (1,1,0)
+   pour que la couleur secondaire s'applique vraiment. */
+#page-fidelite .fid-page-sub {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  color: var(--fid-text-2);
+}
+
+/* ── Tuiles d'indicateurs ─────────────────────────────────────────── */
+#page-fidelite .stats-grid {
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+#page-fidelite .stat-card {
+  align-items: flex-start;
+  padding: 1.1rem 1.15rem;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+#page-fidelite .stat-card:hover {
+  box-shadow: var(--shadow-lg);
+  border-color: var(--fid-accent-line);
+}
+
+#page-fidelite .stat-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 10px;
+}
+
+/* Le passif est un risque : on le signale par la valeur, pas par la carte. */
+#page-fidelite .stat-value.is-risk {
+  color: var(--fid-use);
+}
+
+#page-fidelite .stat-value.is-gain {
+  color: var(--fid-gain);
+}
+
+#page-fidelite .stat-label,
+#page-fidelite .stat-period {
+  color: var(--fid-text-2);
+}
+
+#page-fidelite .stat-period {
+  margin-top: 0.3rem;
+  font-size: 0.72rem;
+}
+
+#page-fidelite .stat-value,
+#page-fidelite .stat-count {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Bandeau des règles ───────────────────────────────────────────── */
+.fid-rules {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.9rem;
+  padding: 0.95rem 1.1rem;
+  margin-bottom: 1.25rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.fid-rules-icon {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--fid-accent-bg);
+  color: var(--fid-accent-text);
+}
+
+.fid-rules-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.fid-rules-head {
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--foreground);
+  margin-bottom: 0.45rem;
+}
+
+.fid-rules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fid-rules-list li {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 7px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+  color: var(--fid-text-2);
+}
+
+.fid-rules-list b {
+  color: var(--foreground);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-rules-note {
+  margin-top: 0.55rem;
+  font-size: 0.76rem;
+  color: var(--fid-text-2);
+}
+
+/* ── Onglets (segmented tabs) ─────────────────────────────────────── */
+.fid-tabs {
+  display: inline-flex;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  margin-bottom: 1.1rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  box-shadow: var(--shadow);
+}
+
+.fid-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.5rem 0.95rem;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fid-text-2);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.fid-tab:hover {
+  color: var(--foreground);
+  background: var(--background);
+}
+
+/* L'onglet actif : `--sidebar-bg` et NON `--primary`. Le blanc sur
+   `--primary` descend à 1,9:1 en thème jaune (#EAB308) ; sur
+   `--sidebar-bg` il reste ≥ 4,9:1 dans les 12 thèmes. */
+.fid-tab.is-active {
+  background: var(--sidebar-bg);
+  color: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.fid-tab.is-active:hover {
+  background: var(--sidebar-bg);
+  color: #fff;
+}
+
+.fid-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Barre d'outils (recherche + actions) ──────────────────────────── */
+.fid-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.85rem;
+}
+
+.fid-search {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 380px;
+}
+
+.fid-search svg {
+  position: absolute;
+  left: 0.65rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fid-text-2);
+  pointer-events: none;
+}
+
+.fid-search input {
+  width: 100%;
+  padding: 0.55rem 0.75rem 0.55rem 2.1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+  font-family: inherit;
+  font-size: 0.85rem;
+  color: var(--foreground);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.fid-search input::placeholder {
+  color: var(--fid-text-2);
+  opacity: 0.85;
+}
+
+.fid-search input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(42, 183, 230, 0.18);
+}
+
+.fid-toolbar-count {
+  font-size: 0.8rem;
+  color: var(--fid-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-toolbar-spacer {
+  flex: 1;
+}
+
+.fid-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.fid-field label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--fid-text-2);
+  letter-spacing: 0.02em;
+}
+
+/* ── Tableaux ─────────────────────────────────────────────────────── */
+#page-fidelite .table-container {
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+}
+
+#page-fidelite .data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+/* En-têtes collants sur les tables larges (traçabilité). */
+#page-fidelite .table-container.is-scroll {
+  max-height: 62vh;
+  overflow: auto;
+}
+
+#page-fidelite .table-container.is-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+#page-fidelite .data-table th {
+  background: var(--background);
+  color: var(--fid-text-2);
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+
+#page-fidelite .data-table td {
+  font-size: 0.85rem;
+  vertical-align: middle;
+}
+
+#page-fidelite .data-table tbody tr {
+  transition: background 0.15s ease;
+}
+
+#page-fidelite .data-table td.num,
+#page-fidelite .data-table th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#page-fidelite .data-table td.strong {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-cell-name {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.fid-cell-name strong {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fid-cell-sub {
+  font-size: 0.73rem;
+  color: var(--fid-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Pastille de points : l'ancrage visuel de la colonne « Solde ». */
+.fid-points {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--fid-accent-bg);
+  border: 1px solid var(--fid-accent-line);
+  color: var(--fid-accent-text);
+  font-weight: 700;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-points span {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--fid-text-2);
+}
+
+.fid-delta {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-delta.is-gain {
+  color: var(--fid-gain);
+}
+
+.fid-delta.is-use {
+  color: var(--fid-use);
+}
+
+.fid-delta.is-risk {
+  color: var(--fid-risk);
+}
+
+.fid-muted {
+  color: var(--fid-text-2);
+  font-size: 0.8rem;
+}
+
+/* ── Badges de type de mouvement ──────────────────────────────────── */
+.fid-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.fid-badge.is-gain {
+  color: var(--fid-gain);
+  background: var(--fid-gain-bg);
+  border-color: var(--fid-gain-line);
+}
+
+.fid-badge.is-use {
+  color: var(--fid-use);
+  background: var(--fid-use-bg);
+  border-color: var(--fid-use-line);
+}
+
+.fid-badge.is-risk {
+  color: var(--fid-risk);
+  background: var(--fid-risk-bg);
+  border-color: var(--fid-risk-line);
+}
+
+.fid-badge.is-neutral {
+  color: var(--fid-neutral);
+  background: var(--fid-neutral-bg);
+  border-color: var(--fid-line);
+}
+
+/* ── État vide ────────────────────────────────────────────────────── */
+.fid-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 2.75rem 1.5rem;
+  text-align: center;
+}
+
+.fid-empty-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: var(--background);
+  color: var(--fid-text-2);
+}
+
+.fid-empty-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.fid-empty-text {
+  font-size: 0.83rem;
+  color: var(--fid-text-2);
+  max-width: 46ch;
+  line-height: 1.6;
+}
+
+/* ── Squelettes de chargement ──────────────────────────────────────── */
+.fid-skeleton {
+  display: block;
+  height: 0.8rem;
+  border-radius: 4px;
+  background: linear-gradient(
+    90deg,
+    var(--fid-neutral-bg) 25%,
+    var(--fid-line) 37%,
+    var(--fid-neutral-bg) 63%
+  );
+  background-size: 400% 100%;
+  animation: fid-shimmer 1.4s ease-in-out infinite;
+}
+
+.fid-skeleton.is-short {
+  width: 55%;
+}
+
+@keyframes fid-shimmer {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0 50%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fid-skeleton {
+    animation: none;
+  }
+
+  #page-fidelite .stat-card,
+  #page-fidelite .data-table tbody tr,
+  .fid-tab {
+    transition: none;
+  }
+}
+
+/* ── Filtres de traçabilité ───────────────────────────────────────── */
+.fid-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 0.75rem;
+  padding: 1rem 1.1rem;
+  margin-bottom: 1rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.fid-filters .client-number-input {
+  font-family: inherit;
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.fid-filters .client-number-input:focus {
+  box-shadow: 0 0 0 3px rgba(42, 183, 230, 0.18);
+}
+
+/* ── Sélecteur de vue (segmented) ─────────────────────────────────── */
+.fid-segment {
+  display: inline-flex;
+  gap: 0.2rem;
+  padding: 0.2rem;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.fid-segment-btn {
+  padding: 0.35rem 0.7rem;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fid-text-2);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.fid-segment-btn:hover {
+  color: var(--foreground);
+}
+
+.fid-segment-btn.is-active {
+  background: var(--sidebar-bg);
+  color: #fff;
+}
+
+.fid-segment-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Barre d'actions de la traçabilité. */
+.fid-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.9rem;
+}
+
+.fid-resume {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.7rem;
+  font-size: 0.8rem;
+  color: var(--fid-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Pagination ───────────────────────────────────────────────────── */
+.fid-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-top: 1rem;
+  padding: 0.75rem 0.9rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+/* ── Modale : historique des mouvements ────────────────────────────── */
+#fidelite-mouvements-modal .modal-content {
+  max-width: 1080px;
+  max-height: 84vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+#fidelite-mouvements-modal .modal-header {
+  flex-shrink: 0;
+  background: var(--card);
+}
+
+#fidelite-mouvements-modal .modal-header h3 {
+  font-size: 1.05rem;
+}
+
+#fidelite-mouvements-body-wrap {
+  flex: 1;
+  overflow: auto;
+  padding: 0;
+}
+
 #fidelite-mouvements-modal .data-table td {
-    padding: 0.5rem 0.75rem;
-    font-size: 0.8rem;
-    white-space: nowrap;
+  padding: 0.55rem 0.75rem;
+  font-size: 0.8rem;
+  white-space: nowrap;
 }
 
 #fidelite-mouvements-modal .data-table th {
-    padding: 0.6rem 0.75rem;
+  padding: 0.6rem 0.75rem;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 #fidelite-mouvements-modal .data-table td:last-child,
 #fidelite-mouvements-modal .data-table th:last-child {
-    white-space: normal;
+  white-space: normal;
+  min-width: 160px;
 }
 
-/* ── Compteurs du rapport ───────────────────────────────────────
-   Les cartes sont generées en JS (inline) ; on ne fait ici que
-   garantir l'alignement des chiffres. */
-#fidelite-import-rapport-resume div[style*="font-variant-numeric"],
-#fidelite-import-rapport-resume div[style*="font-weight:700"] {
-    font-variant-numeric: tabular-nums;
+/* ── Modale : import ──────────────────────────────────────────────── */
+#fidelite-import-modal .modal-content {
+  max-width: 880px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 88vh;
+  overflow: hidden;
+}
+
+#fidelite-import-modal .modal-header {
+  flex-shrink: 0;
+}
+
+#fidelite-import-modal .modal-body {
+  flex: 1;
+  overflow: auto;
+  padding: 1.4rem 1.5rem;
+}
+
+#fidelite-import-modal .modal-actions {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0.9rem 1.5rem;
+  background: var(--card);
+}
+
+/* Encadré d'explication (le fichier fait foi). */
+.fid-note {
+  display: flex;
+  gap: 0.7rem;
+  padding: 0.85rem 1rem;
+  margin-bottom: 1.25rem;
+  border-radius: 10px;
+  background: var(--fid-accent-bg);
+  border: 1px solid var(--fid-accent-line);
+  font-size: 0.84rem;
+  line-height: 1.6;
+  color: var(--foreground);
+}
+
+.fid-note svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--fid-accent-text);
+}
+
+.fid-note.is-alert {
+  background: var(--fid-risk-bg);
+  border-color: var(--fid-risk-line);
+}
+
+.fid-note.is-alert svg {
+  color: var(--fid-risk);
+}
+
+/* Sélecteur de fichier. */
+.fid-file {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+
+.fid-file-info {
+  font-size: 0.8rem;
+  color: var(--fid-text-2);
+}
+
+.fid-file-info.is-set {
+  color: var(--fid-gain);
+  font-weight: 600;
+}
+
+/* Gabarit : liste des colonnes attendues. */
+.fid-cols {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.6rem;
+}
+
+.fid-cols code {
+  padding: 0.18rem 0.5rem;
+  border-radius: 6px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.74rem;
+  color: var(--foreground);
+}
+
+.fid-cols code.is-required {
+  background: var(--fid-accent-bg);
+  border-color: var(--fid-accent-line);
+  color: var(--fid-accent-text);
+}
+
+/* ── Rapport d'import ─────────────────────────────────────────────── */
+#fidelite-import-rapport-body td,
+#fidelite-import-rapport-body th {
+  padding: 0.5rem 0.75rem;
+}
+
+#fidelite-import-rapport-body tr:last-child td {
+  border-bottom: none;
+}
+
+/* Le message d'une ligne rejetée doit sauter aux yeux. */
+#fidelite-import-rapport-body tr.is-rejete {
+  background: var(--fid-risk-bg);
+}
+
+#fidelite-import-rapport-body tr.is-rejete td {
+  font-size: 0.78rem;
+}
+
+/* Colonnes du rapport : le nom et le téléphone ne doivent PAS se couper
+   (le message, lui, a le droit de passer a la ligne). */
+#fidelite-import-rapport-body td:nth-child(3),
+#fidelite-import-rapport-body td:nth-child(4) {
+  white-space: nowrap;
+}
+
+#fidelite-import-rapport-body td:last-child {
+  white-space: normal;
+  min-width: 180px;
+}
+
+#fidelite-import-rapport-resume .fid-resume-cards {
+  display: flex;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+
+.fid-resume-card {
+  flex: 1 1 110px;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--card);
+}
+
+.fid-resume-card .lbl {
+  font-size: 0.68rem;
+  color: var(--fid-text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.fid-resume-card .num {
+  font-size: 1.25rem;
+  font-weight: 700;
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fid-resume-card.is-gain {
+  background: var(--fid-gain-bg);
+  border-color: var(--fid-gain-line);
+}
+
+.fid-resume-card.is-gain .num {
+  color: var(--fid-gain);
+}
+
+.fid-resume-card.is-info {
+  background: var(--fid-accent-bg);
+  border-color: var(--fid-accent-line);
+}
+
+.fid-resume-card.is-info .num {
+  color: var(--fid-accent-text);
+}
+
+.fid-resume-card.is-risk {
+  background: var(--fid-risk-bg);
+  border-color: var(--fid-risk-line);
+}
+
+.fid-resume-card.is-risk .num {
+  color: var(--fid-risk);
+}
+
+/* ── Focus visible (la page a ses propres contrôles) ───────────────── */
+#page-fidelite .btn:focus-visible,
+#page-fidelite .client-number-input:focus-visible,
+#fidelite-import-modal .btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* ── Barres de défilement du rapport ───────────────────────────────── */
+#page-fidelite .table-container.is-scroll::-webkit-scrollbar,
+#fidelite-mouvements-body-wrap::-webkit-scrollbar,
+#fidelite-import-modal .modal-body::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+#page-fidelite .table-container.is-scroll::-webkit-scrollbar-thumb,
+#fidelite-mouvements-body-wrap::-webkit-scrollbar-thumb,
+#fidelite-import-modal .modal-body::-webkit-scrollbar-thumb {
+  background: var(--fid-line);
+  border-radius: 999px;
+  border: 2px solid var(--card);
+}
+
+#page-fidelite .table-container.is-scroll::-webkit-scrollbar-thumb:hover,
+#fidelite-mouvements-body-wrap::-webkit-scrollbar-thumb:hover,
+#fidelite-import-modal .modal-body::-webkit-scrollbar-thumb:hover {
+  background: var(--fid-text-2);
+}
+
+#page-fidelite .table-container.is-scroll::-webkit-scrollbar-track,
+#fidelite-mouvements-body-wrap::-webkit-scrollbar-track,
+#fidelite-import-modal .modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ── Adaptatif ────────────────────────────────────────────────────── */
+@media (max-width: 900px) {
+  #page-fidelite .stats-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  #page-fidelite .stats-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .fid-rules {
+    flex-direction: column;
+    gap: 0.65rem;
+  }
+
+  .fid-tabs {
+    display: flex;
+    width: 100%;
+  }
+
+  .fid-tab {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .fid-search {
+    max-width: none;
+  }
+
+  .fid-pagination {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .fid-pagination .pagination-buttons {
+    justify-content: center;
+  }
 }

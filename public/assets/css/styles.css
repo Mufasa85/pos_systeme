@@ -1341,18 +1341,38 @@ body {
 
 /* ── Pagination de la page /produits ────────────────────────────────
    La pagination est côté SERVEUR : à 50 000 produits, le catalogue
-   entier ne doit jamais être rendu (116 Mo de HTML). */
+   entier ne doit jamais être rendu (116 Mo de HTML).
+
+   ⚠️ Sur /historique, la barre contient TROIS blocs (infos, boutons
+   numérotés, champ « aller à la page »). `space-between` les
+   répartis mal : la barre passe en COLONNE, l'information en haut et
+   la navigation en bas. Sur les pages à deux blocs (/produits),
+   l'information reste à gauche et les boutons à droite. */
 .products-pagination {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1rem;
+  gap: 0.5rem 1rem;
   flex-wrap: wrap;
   margin-top: 1rem;
   padding: 0.75rem 1rem;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--background);
+}
+
+/* La page /historique : barre sur deux lignes. */
+.products-pagination:has(.pagination-jump) {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.products-pagination:has(.pagination-jump) .pagination-buttons {
+  justify-content: center;
+}
+
+.products-pagination:has(.pagination-jump) .pagination-info {
+  text-align: center;
 }
 
 .pagination-info {
@@ -1422,6 +1442,101 @@ body {
   white-space: nowrap;
 }
 
+/* ── Boutons numérotés de pagination (page /historique) ───────────────
+   Même vocabulaire visuel que la pagination de la CAISSE
+   (`.page-btn` dans `app/views/caisse.php`), pour que l'utilisateur
+   retrouve le même geste sur les deux écrans. */
+.pagination-numbers {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-wrap: wrap;
+}
+
+.pagination-numbers .page-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  cursor: pointer;
+  font-size: 0.85rem;
+  text-decoration: none;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.pagination-numbers .page-btn:hover {
+  background: var(--background);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.pagination-numbers .page-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Page courante : elle est mise en évidence et n'est pas cliquable.
+   ⚠️ Spécificité VOLONTAIREMENT FORTE (`.pagination-numbers .page-btn.active`)
+      : la page /caisse porte un bloc `<style>` INLINE qui redéfinit
+      `.page-btn.active`, et ce style inline est rendu APRÈS
+      `styles.css` — il l'emporte donc sur une règle de même spécificité.
+      Sans ce double sélecteur, le bouton actif s'affiche en gris
+      (--muted) au lieu du bleu du projet (--primary). */
+.pagination-numbers .page-btn.active {
+  background: var(--primary, #0B5E88);
+  border-color: var(--primary, #0B5E88);
+  color: #fff;
+  font-weight: 700;
+  cursor: default;
+}
+
+/* Les trous entre deux groupes de pages (« 1 … 4 5 6 … 20 »). */
+.pagination-numbers .page-ellipsis {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 32px;
+  color: var(--muted);
+  font-size: 0.85rem;
+  user-select: none;
+}
+
+/* ── Champ « Aller à la page » ──────────────────────────────────────── */
+.pagination-jump {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.pagination-jump input[type="number"] {
+  width: 68px;
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--foreground);
+  font-size: 0.85rem;
+  text-align: center;
+}
+
+.pagination-jump input[type="number"]:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.pagination-jump-total {
+  white-space: nowrap;
+}
+
 @media (max-width: 600px) {
   .products-pagination {
     flex-direction: column;
@@ -1429,6 +1544,9 @@ body {
     text-align: center;
   }
   .pagination-buttons {
+    justify-content: center;
+  }
+  .pagination-jump {
     justify-content: center;
   }
 }
