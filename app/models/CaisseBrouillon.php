@@ -143,24 +143,49 @@ class CaisseBrouillon
      *                        de la boutique (Q2 : lecture croisée autorisée).
      * @param string   $status  'ouvert', 'converti' ou '' (tous).
      * @param int      $limit
+     * @param int|null $depuisJours Filtre « les N derniers jours » sur
+     *                        `updated_at` (null = pas de filtre).
      * @return array
      */
-    public function listForShop($shopId = null, $userId = null, $status = '', $limit = 100)
+    public function listForShop($shopId = null, $userId = null, $status = '', $limit = 100, $depuisJours = null)
     {
         $where = [];
         $params = [];
 
+        // ⚠️ PDO REFUSE DE MELANGER DES PLACEHOLDERS POSITIONNELS (`?`)
+        //    ET NOMMÉS (`:nom`) dans la même requête (« mixed named and
+        //    positional parameters »). Comme le projet tourne avec
+        //    `EMULATE_PREPARES = false`, on utilise donc des placeholders
+        //    NOMMÉS PARTOUT dans cette méthode.
         if ($shopId !== null) {
-            $where[] = 'b.shop_id = ?';
-            $params[] = $shopId;
+            $where[] = 'b.shop_id = :shop_id';
+            $params[':shop_id'] = $shopId;
         }
         if ($userId !== null) {
-            $where[] = 'b.user_id = ?';
-            $params[] = $userId;
+            $where[] = 'b.user_id = :user_id';
+            $params[':user_id'] = $userId;
         }
         if ($status !== '') {
-            $where[] = 'b.status = ?';
-            $params[] = $status;
+            $where[] = 'b.status = :status';
+            $params[':status'] = $status;
+        }
+        // ⚠️ « Les N derniers jours » : on filtre sur `updated_at` (le
+        //    brouillon le PLUS RÉCEMMENT MODIFIÉ), pas sur `created_at` :
+        //    un brouillon repris et modifié hier est un brouillon d'hier,
+        //    même s'il a été créé il y a une semaine.
+        //
+        //    ⚠️ LE SEUIL EST UN DÉBUT DE JOUR, PAS « NOW - N jours » :
+        //    `now - 2 days` tombe au milieu d'il y a 2 jours et inclut
+        //    donc AUJOURD'HUI, HIER et AVANT-HIER (3 dates) — le
+        //    caissier verrait un jour de trop.
+        //    « Les 2 derniers jours » = aujourd'hui + hier : le seuil est
+        //    minuit d'il y a (N-1) jours.
+        //
+        //    `0` = pas de filtre (tous les brouillons) : c'est la valeur
+        //    du sélecteur « tous ».
+        if ($depuisJours !== null && (int)$depuisJours >= 1) {
+            $where[] = 'b.updated_at >= :depuis';
+            $params[':depuis'] = date('Y-m-d 00:00:00', strtotime('-' . ((int)$depuisJours - 1) . ' days'));
         }
 
         $sql = "SELECT b.id, b.libelle, b.client_id, b.sejour_id, b.invoice_type,
@@ -244,20 +269,31 @@ class CaisseBrouillon
      *
      * @param int|null $shopId
      * @param int|null $userId
+     * @param int|null $depuisJours Même filtre de période que `listForShop()`
+     *        (null = pas de filtre). Le badge doit correspondre à la liste
+     *        affichée : un badge qui annonce 5 brouillons alors que le
+     *        modal n'en montre aucun est trompeur.
      * @return int
      */
-    public function countOpen($shopId = null, $userId = null)
+    public function countOpen($shopId = null, $userId = null, $depuisJours = null)
     {
-        $where = ['status = ?'];
-        $params = [self::STATUS_OUVERT];
+        // ⚠️ Placeholders NOMMÉS partout (cf. `listForShop()` : PDO refuse
+        //    de mélanger `?` et `:nom` dans la même requête).
+        $where = ['status = :status'];
+        $params = [':status' => self::STATUS_OUVERT];
 
         if ($shopId !== null) {
-            $where[] = 'shop_id = ?';
-            $params[] = $shopId;
+            $where[] = 'shop_id = :shop_id';
+            $params[':shop_id'] = $shopId;
         }
         if ($userId !== null) {
-            $where[] = 'user_id = ?';
-            $params[] = $userId;
+            $where[] = 'user_id = :user_id';
+            $params[':user_id'] = $userId;
+        }
+        // Même seuil de période que `listForShop()` (début de jour).
+        if ($depuisJours !== null && (int)$depuisJours >= 1) {
+            $where[] = 'updated_at >= :depuis';
+            $params[':depuis'] = date('Y-m-d 00:00:00', strtotime('-' . ((int)$depuisJours - 1) . ' days'));
         }
 
         $sql = 'SELECT COUNT(*) AS total FROM caisse_brouillons WHERE ' . implode(' AND ', $where);
