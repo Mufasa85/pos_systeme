@@ -180,13 +180,28 @@ class HotelFactureController extends Controller
         }
 
         if ($cleDgi !== '') {
-            if ($sequence->valider($cleDgi)) {
-                return $cleDgi;
-            }
-
-            if ($sequence->numeroExiste($cleDgi)) {
+            // ⚠️ CONFLIT DE CLÉ DGI — À TESTER EN PREMIER (2026-12-12).
+            //
+            //    La clé DGI est la clé que l'AUTORITÉ FISCALE a mémorisée :
+            //    deux ventes qui la portent sont introuvables l'une de
+            //    l'autre, et l'index UNIQUE `uk_ventes_dgi_invoice_number`
+            //    la refuse (erreur 1062). On ne peut ni la changer (la
+            //    facture deviendrait introuvable) ni la réutiliser (le
+            //    ticket mentirait) : on REFUSE la vente.
+            //
+            //    ⚠️ ON TESTE LA CLÉ DGI, PAS LE NUMÉRO DE FACTURE.
+            //
+            //    Une vente peut porter une clé DGI DIFFÉRENTE de son numéro
+            //    de facture (divergence historique). Tester `numero_facture`
+            //    laissait donc passer le doublon : c'est l'origine de
+            //    l'erreur 1062 sur `uk_ventes_dgi_invoice_number`.
+            if ($sequence->cleDgiExiste($cleDgi)) {
                 error_log('[hotel-fac] conflit : cle DGI deja portee par une autre vente : ' . $cleDgi);
                 throw new \App\Exceptions\FactureNumberConflictException($cleDgi);
+            }
+
+            if ($sequence->valider($cleDgi)) {
+                return $cleDgi;
             }
 
             // Mal formée mais libre : on ne l'écrit PAS dans
