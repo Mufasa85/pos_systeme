@@ -147,6 +147,20 @@ class FactureSequence
      * suffixe après `AAAA/`), quelle que soit sa largeur — les factures
      * déjà émises en 6 chiffres et les nouvelles en 8 chiffres sont donc
      * comptées ensemble.
+     *
+     * ⚠️ ON LIT AUSSI `dgi_invoice_number` (2026-12-12).
+     *
+     *    La clé DGI est la clé que l'AUTORITÉ FIS CALE a mémorisée. Une
+     *    vente peut porter une clé DGI DIFFÉRENTE de son numéro de facture
+     *    (divergence historique : le serveur réattribuait un numéro pendant
+     *    que le front envoyait une autre clé à OSAT). Cette clé est
+     *    pourtant un numéro DÉJÀ DÉCLARÉ : le compteur ne doit donc JAMAIS
+     *    la réattribuer.
+     *
+     *    Sans cette lecture, le plancher du compteur était calculé sur
+     *    `numero_facture` SEULE : une clé DGI déjà déclarée pouvait être
+     *    réattribuée (interdit fiscalement), et c'est exactement ce qui a
+     *    produit les doublons `uk_ventes_dgi_invoice_number` (erreur 1062).
      */
     public function maxSequenceFacture(string $annee): int
     {
@@ -160,11 +174,21 @@ class FactureSequence
         // provient d'une entrée utilisateur.
         foreach (['ventes', 'ventes_archive'] as $table) {
             try {
+                // ⚠️ DEUX maximums sont lus, chacun SUR SON PROPRE SOUS-ENSEMBLE.
+                //
+                //    On ne peut PAS écrire un simple `WHERE (a LIKE ?) OR
+                //    (b LIKE ?)`: une ligne qui correspond par `b` seule
+                //    compterait alors son `a` dans le MAX — et le numéro
+                //    d'une AUTRE année gonflerait le plancher de l'année
+                //    demandée. L'agrégation conditionnelle (CASE) garde
+                //    chaque MAX sur son seul sous-ensemble.
                 $row = $this->db->fetch(
-                    'SELECT COALESCE(MAX(CAST(SUBSTRING(numero_facture, 6) AS UNSIGNED)), 0) AS max_seq
-                       FROM ' . $table . '
-                      WHERE numero_facture LIKE ? AND numero_facture REGEXP ?',
-                    [$prefixe, $motif]
+                    'SELECT COALESCE(MAX(CASE WHEN `numero_facture` LIKE ? AND `numero_facture` REGEXP ?
+                                                THEN CAST(SUBSTRING(`numero_facture`, 6) AS UNSIGNED) END), 0) AS max_seq,
+                            COALESCE(MAX(CASE WHEN `dgi_invoice_number` LIKE ? AND `dgi_invoice_number` REGEXP ?
+                                                THEN CAST(SUBSTRING(`dgi_invoice_number`, 6) AS UNSIGNED) END), 0) AS max_dgi
+                       FROM ' . $table,
+                    [$prefixe, $motif, $prefixe, $motif]
                 );
             } catch (\Throwable $e) {
                 // `ventes_archive` peut ne pas exister sur une base qui
@@ -174,7 +198,7 @@ class FactureSequence
                 continue;
             }
 
-            $max = max($max, (int)($row['max_seq'] ?? 0));
+            $max = max($max, (int)($row['max_seq'] ?? 0), (int)($row['max_dgi'] ?? 0));
         }
 
         return $max;
@@ -291,6 +315,10 @@ class FactureSequence
 
     /**
      * Un numéro de facture est-il déjà attribué ? (collision)
+     *
+     * ⚠️ ATTENTION : cette méthode teste le NUMÉRO DE FACTURE
+     *    (`numero_facture`), pas la clé DGI. Pour une collision de clé DGI,
+     *    utiliser `cleDgiExiste()` (cf. `resoudreNumeroFacture()`).
      */
     public function numeroExiste(string $numero): bool
     {
@@ -299,6 +327,54 @@ class FactureSequence
                 $row = $this->db->fetch(
                     'SELECT id FROM ' . $table . ' WHERE numero_facture = ? LIMIT 1',
                     [$numero]
+                );
+            } catch (\Throwable $e) {
+                error_log('[facturation] lecture ' . $table . ' impossible : ' . $e->getMessage());
+                continue;
+            }
+
+            if (!empty($row)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Une CLÉ DGI est-elle déjà portée par une autre vente ? (collision)
+     *
+     * ⚠️ C'est le contrôle qui manquait (corrigé le 2026-12-12).
+     *
+     *    La clé DGI (`dgi_invoice_number`) est la clé que l'AUTORITÉ FISCALE
+     *    a mémorisée. Deux ventes qui la portent sont INTROUVABLES l'une de
+     *    l'autre côté autorité (cf. `DgiSyncService::findSaleByDgiKey`),
+     *    et l'index UNIQUE `uk_ventes_dgi_invoice_number` la refuse (1062).
+     *
+     *    Le contrôle ne peut donc PAS porter sur `numero_facture` seul : une
+     *    vente peut porter une clé DGI différente de son numéro de facture
+     *    (divergence historique). Tester le numéro seul laissait passer le
+     *    doublon — c'est l'origine de l'erreur 1062 signalée.
+     *
+     *    ⚠️ On lit `ventes` ET `ventes_archive` : une facture archivée
+     *    existe encore fiscalement (la clé y est déjà déclarée).
+     *
+     * @param string|null $cleDgi La clé à tester (null / vide ⇒ false).
+     *
+     * @return bool true si une autre vente porte déjà cette clé DGI.
+     */
+    public function cleDgiExiste(?string $cleDgi): bool
+    {
+        $cleDgi = trim((string)$cleDgi);
+        if ($cleDgi === '') {
+            return false;
+        }
+
+        foreach (['ventes', 'ventes_archive'] as $table) {
+            try {
+                $row = $this->db->fetch(
+                    'SELECT id FROM ' . $table . ' WHERE dgi_invoice_number = ? LIMIT 1',
+                    [$cleDgi]
                 );
             } catch (\Throwable $e) {
                 error_log('[facturation] lecture ' . $table . ' impossible : ' . $e->getMessage());
