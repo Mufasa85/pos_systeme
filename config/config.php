@@ -9,6 +9,21 @@ define('DB_NAME', false !== ($v = getenv('DB_NAME')) ? $v : 'pos_system');
 define('APP_URL', 'http://localhost/pos_systeme/');
 define('BASE_PATH', dirname(__DIR__) . '/');
 
+// ── Mentien « Powered By Osat » ───────────────────────────────────────
+//
+// Numéro de support OSAT imprimé SOUS la mention « Powered By Osat » sur
+// tous les documents imprimés (ticket de caisse, facture, proforma DGI,
+// facture A4, reçu de séjour, recharges).
+//
+// ⚠️ SOURCE UNIQUE DE VÉRITÉ : ce numéro est defini ICI, et nulle part
+//    ailleurs. Les vues PHP lisent la constante, le JS la reçoit par
+//    injection (`window.OSAT_SUPPORT_PHONE`, cf. `layout/header.php` et
+//    `layout/header-minimal.php`). Ne JAMAIS le recopier en dur dans une
+//    vue ou un script : le changer ici le change partout.
+if (!defined('OSAT_SUPPORT_PHONE')) {
+    define('OSAT_SUPPORT_PHONE', '+243 85 845 9630');
+}
+
 // Secret partagé avec l'API OSAT pour la route de mise à jour DGI différée
 // (POST /api/dgi/update). La route est REFUSÉE (fail-closed) tant que ce
 // secret n'est pas défini — on ne veut pas exposer une écriture en base sans
