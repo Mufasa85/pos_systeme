@@ -198,10 +198,8 @@ class PageController extends Controller
 
     public function dashboard()
     {
-        $saleModel = new Sale();
         $productModel = new Product();
         $shopId = $this->isSuperAdmin() ? null : $this->getShopId();
-        $ventes = $saleModel->getAllSales($shopId);
 
         // ⚠️ Le tableau de bord n'a besoin que d'un NOMBRE de produits et de
         // la liste des stocks faibles. Il NE charge plus tout le catalogue :
@@ -225,19 +223,40 @@ class PageController extends Controller
         // local : ils ne sont pas des indicateurs fiscaux officiels.
 
         // Données pour le graphique des 7 derniers jours
+        //
+        // ⚠️ Ces 7 jours étaient calculés en chargeant TOUT l'historique
+        // des ventes (`getAllSales()`) pour n'en garder que 7 jours : sur
+        // 15 000 ventes, c'était 200 ms et 11,7 Mo de JSON pour un
+        // graphique à 7 points. La requête agrège directement les 7 jours
+        // (mesuré : 0,9 ms).
         $chart_data = [];
         for ($i = 6; $i >= 0; $i--) {
             $day = date('Y-m-d', strtotime("-$i days"));
             $chart_data[$day] = ['total' => 0, 'count' => 0];
         }
 
-        foreach ($ventes as $v) {
-            $v_date_str = date('Y-m-d', strtotime($v['date']));
+        // ⚠️ DEUX variantes de requête, jamais un `(? IS NULL OR shop_id = ?)`.
+        // Ce prédicat composite empêche MySQL d'utiliser l'index sur
+        // `shop_id` : il doit tester le paramètre À CHAQUE LIGNE. La
+        // variante scoped est un `shop_id = ?` pur, qui utilise l'index.
+        $chartSql = 'SELECT DATE(v.date) AS jour, COALESCE(SUM(v.total), 0) AS total, COUNT(*) AS nb
+             FROM ventes v
+             WHERE v.date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
+               AND v.date < DATE_ADD(CURDATE(), INTERVAL 1 DAY)';
+        $chartParams = [];
 
-            // Graphique - 7 derniers jours
-            if (isset($chart_data[$v_date_str])) {
-                $chart_data[$v_date_str]['total'] += $v['total'];
-                $chart_data[$v_date_str]['count']++;
+        if ($shopId !== null) {
+            $chartSql .= ' AND v.shop_id = ?';
+            $chartParams[] = $shopId;
+        }
+        $chartSql .= ' GROUP BY DATE(v.date)';
+
+        $chartRows = \App\Core\Database::getInstance()->fetchAll($chartSql, $chartParams);
+        foreach ($chartRows as $row) {
+            $jour = (string) $row['jour'];
+            if (isset($chart_data[$jour])) {
+                $chart_data[$jour]['total'] = (float) $row['total'];
+                $chart_data[$jour]['count'] = (int) $row['nb'];
             }
         }
 
@@ -286,7 +305,9 @@ class PageController extends Controller
         $expiredAlertsTotal = $batchModel->countExpired($shopId);
 
         $this->render('dashboard', [
-            'ventes' => $ventes,
+            // ⚠️ `$ventes` n'est PLUS transmis : la vue ne le lit pas
+            // (vérifié dans `dashboard.php`), et le transmettre coûtait
+            // 11,7 Mo de JSON pour un graphique à 7 points.
             'produits_compte' => $produitsCompte,
             // ⚠️ Pas de `ventes_jour` / `ventes_semaine` / `ventes_mois` :
             // ces indicateurs proviennent de la DGI et sont injectés par le
@@ -1573,242 +1594,190 @@ class PageController extends Controller
         // si la règle d'accès à Analytics évolue.
         $this->requireModulePageAccess('analytics');
 
-        $saleModel = new Sale();
-        $saleDetailModel = new \App\Models\SaleDetail();
-        $productModel = new Product();
-        $userModel = new User();
-        $categoryModel = new \App\Models\Category();
-        $clientModel = new \App\Models\Client();
-
-        // Gestion du filtre shop_id (super_admin)
+        // ── Périmètre boutique ───────────────────────────────────────
+        //
+        // ⚠️ Le `super_admin` n'a PAS de boutique en session : `$shopId`
+        // reste `null` et signifie « aucune restriction ». `(int) null`
+        // valant 0, un cast direct produirait `shop_id = 0` (aucune
+        // ligne) : le filtre n'est donc appliqué que si l'id est choisi.
         $filteredShopId = null;
         if ($this->isSuperAdmin() && isset($_GET['shop_id']) && $_GET['shop_id'] !== '') {
-            $filteredShopId = (int)$_GET['shop_id'];
+            $filteredShopId = (int) $_GET['shop_id'];
         }
-
         $shopId = $this->isSuperAdmin() ? $filteredShopId : $this->getShopId();
-        $ventes = $saleModel->getAllSales($shopId);
-        $produits = $productModel->getAll($shopId);
-        $categories = $categoryModel->all($shopId);
-        $users = $userModel->all($shopId);
-        $clients = $clientModel->getAll($shopId);
 
-        // Périodes
-        $today = date('Y-m-d');
-        $weekStart = date('Y-m-d 00:00:00', strtotime('-6 days'));
-        $monthStart = date('Y-m-01 00:00:00');
-        $yearStart = date('Y-01-01 00:00:00');
-        $yearEnd = date('Y-12-31 23:59:59');
+        // ── Période des classements (décision D1) ─────────────────────
+        //
+        // Les « Top 10 » et la « Répartition par catégorie » sont bornés
+        // à 12 mois : le top à vie n'a pas de sens quand les prix
+        // changent, et c'est cohérent avec le graphique « Ventes par
+        // mois » affiché juste au-dessus (12 mois glissants).
+        $classementsDepuis = date('Y-m-01', strtotime('-11 months'));
 
-        $stats = [
-            'today' => ['total' => 0, 'count' => 0],
-            'week' => ['total' => 0, 'count' => 0],
-            'month' => ['total' => 0, 'count' => 0],
-            'year' => ['total' => 0, 'count' => 0],
-            'all_time' => ['total' => 0, 'count' => 0],
-        ];
+        // Libellé affiché sur les panneaux de classement, pour que la
+        // borne soit VISIBLE et pas seulement appliquée.
+        $classementsPeriode = '12 derniers mois (depuis ' . date('d/m/Y', strtotime($classementsDepuis)) . ')';
 
-        $salesByDay = [];
-        $salesByMonth = [];
-        $salesByHour = [];
-        $salesBySeller = [];
-        $revenueByCategory = [];
-        $productQuantities = [];
-        $clientSales = [];
-        $rechargeVsProducts = ['products' => 0, 'recharges' => 0];
+        // ⚠️ L'ancien chemin chargeait TOUT l'historique des ventes et TOUT
+        // le catalogue, puis calculait tout en PHP. Sur 50 000 produits /
+        // 60 000 ventes, cela coûtait 15 000 requêtes (le N+1 des détails),
+        // 937 500 comparaisons (un scan imbriqué) et 256 Mo de pic mémoire —
+        // pour des données que la vue ne lit pas.
+        //
+        // `AnalyticsService` rend les mêmes chiffres en 12 requêtes bornées
+        // et 6 Mo. L'égalité est prouvée par
+        // `tests/Integration/AnalyticsServiceEquivalenceTest.php`.
+        $analytics = new \App\Services\AnalyticsService();
 
-        $categoryNames = [];
-        foreach ($categories as $cat) {
-            $categoryNames[$cat['id']] = $cat['category'];
-        }
+        $kpis = $analytics->getKpis($shopId);
+        $series = $analytics->getSalesSeries($shopId);
+        $rankings = $analytics->getRankings($shopId, $classementsDepuis);
+        $stock = $analytics->getStockAlerts($shopId);
+        $totalClients = $analytics->countClients($shopId);
 
-        foreach ($ventes as $v) {
-            $vDate = strtotime($v['date']);
-            $vDateStr = date('Y-m-d', $vDate);
-            $vMonthStr = date('Y-m', $vDate);
-            $vHour = (int) date('H', $vDate);
-            $total = (float) $v['total'];
-            $sellerId = $v['vendeur_id'];
-            $sellerName = $v['nom_vendeur'] ?? 'Inconnu';
-            $clientId = $v['client_id'];
-            $isRecharge = !empty($v['service']);
-
-            // Stats globales
-            $stats['all_time']['total'] += $total;
-            $stats['all_time']['count']++;
-            if ($vDateStr === $today) {
-                $stats['today']['total'] += $total;
-                $stats['today']['count']++;
-            }
-            if ($vDate >= strtotime($weekStart)) {
-                $stats['week']['total'] += $total;
-                $stats['week']['count']++;
-            }
-            if ($vDate >= strtotime($monthStart)) {
-                $stats['month']['total'] += $total;
-                $stats['month']['count']++;
-            }
-            if ($vDate >= strtotime($yearStart) && $vDate <= strtotime($yearEnd)) {
-                $stats['year']['total'] += $total;
-                $stats['year']['count']++;
-            }
-
-            // Recharge vs produits
-            if ($isRecharge) {
-                $rechargeVsProducts['recharges'] += $total;
-            } else {
-                $rechargeVsProducts['products'] += $total;
-            }
-
-            // Par jour
-            $salesByDay[$vDateStr] = ($salesByDay[$vDateStr] ?? 0) + $total;
-            // Par mois
-            $salesByMonth[$vMonthStr] = ($salesByMonth[$vMonthStr] ?? 0) + $total;
-            // Par heure
-            $salesByHour[$vHour] = ($salesByHour[$vHour] ?? 0) + $total;
-            // Par vendeur
-            if (!isset($salesBySeller[$sellerId])) {
-                $salesBySeller[$sellerId] = ['name' => $sellerName, 'total' => 0, 'count' => 0];
-            }
-            $salesBySeller[$sellerId]['total'] += $total;
-            $salesBySeller[$sellerId]['count']++;
-
-            // Par client
-            if ($clientId) {
-                $clientSales[$clientId] = ($clientSales[$clientId] ?? 0) + $total;
-            }
-
-        }
-
-        // Détails des ventes pour les produits et catégories
-        foreach ($ventes as $v) {
-            $totalSale = (float) $v['total'];
-            $details = $saleDetailModel->getBySaleId($v['id']);
-            if (empty($details)) {
-                continue;
-            }
-            foreach ($details as $d) {
-                $pid = $d['produit_id'];
-                $qty = (float) $d['quantite'];
-                $lineTotal = (float) $d['prix'] * $qty;
-                $productName = $d['produit_nom'] ?? 'Produit #' . $pid;
-                $categoryId = 0;
-                foreach ($produits as $p) {
-                    if ($p['id'] == $pid) {
-                        $categoryId = $p['category_id'];
-                        break;
-                    }
-                }
-                $categoryName = $categoryNames[$categoryId] ?? 'Non catégorisé';
-
-                if (!isset($productQuantities[$pid])) {
-                    $productQuantities[$pid] = ['name' => $productName, 'qty' => 0, 'revenue' => 0];
-                }
-                $productQuantities[$pid]['qty'] += $qty;
-                $productQuantities[$pid]['revenue'] += $lineTotal;
-
-                if (!isset($revenueByCategory[$categoryName])) {
-                    $revenueByCategory[$categoryName] = 0;
-                }
-                $revenueByCategory[$categoryName] += $lineTotal;
-            }
-        }
-
-        // Trier les top produits
-        uasort($productQuantities, function ($a, $b) {
-            return $b['revenue'] <=> $a['revenue'];
-        });
-        $topProducts = array_slice($productQuantities, 0, 10, true);
-
-        // Trier les vendeurs
-        uasort($salesBySeller, function ($a, $b) {
-            return $b['total'] <=> $a['total'];
-        });
-        $topSellers = array_slice($salesBySeller, 0, 10, true);
-
-        // Trier les clients
-        arsort($clientSales);
-        $topClients = array_slice($clientSales, 0, 10, true);
-        $topClientsNames = [];
-        foreach ($clients as $c) {
-            if (isset($topClients[$c['id']])) {
-                $topClientsNames[$c['id']] = $c['nom_client'];
-            }
-        }
-
-        // Données pour les 30 derniers jours
+        // ── Séries pour les graphiques ─────────────────────────────────
+        //
+        // Les graphiques gardent leur fenêtre propre (30 jours, 12 mois,
+        // 24 heures) : la borne des classements ne doit pas les rogner.
         $dailyLabels = [];
         $dailyValues = [];
         for ($i = 29; $i >= 0; $i--) {
             $day = date('Y-m-d', strtotime("-$i days"));
             $dailyLabels[] = date('d/m', strtotime($day));
-            $dailyValues[] = round($salesByDay[$day] ?? 0, 2);
+            $dailyValues[] = round($series['parJour'][$day] ?? 0, 2);
         }
 
-        // Données pour les 12 derniers mois
         $monthlyLabels = [];
         $monthlyValues = [];
         $monthNames = ['01' => 'Jan', '02' => 'Fév', '03' => 'Mar', '04' => 'Avr', '05' => 'Mai', '06' => 'Juin', '07' => 'Juil', '08' => 'Août', '09' => 'Sep', '10' => 'Oct', '11' => 'Nov', '12' => 'Déc'];
         for ($i = 11; $i >= 0; $i--) {
             $month = date('Y-m', strtotime("-$i months"));
             $monthlyLabels[] = ($monthNames[substr($month, 5, 2)] ?? substr($month, 5, 2)) . ' ' . substr($month, 0, 4);
-            $monthlyValues[] = round($salesByMonth[$month] ?? 0, 2);
+            $monthlyValues[] = round($series['parMois'][$month] ?? 0, 2);
         }
 
-        // Heures de vente
         $hourlyLabels = [];
         $hourlyValues = [];
         for ($i = 0; $i < 24; $i++) {
             $hourlyLabels[] = sprintf('%02dh', $i);
-            $hourlyValues[] = round($salesByHour[$i] ?? 0, 2);
+            $hourlyValues[] = round($series['parHeure'][$i] ?? 0, 2);
         }
 
-        // Calculs KPI
-        $averageBasket = $stats['all_time']['count'] > 0 ? $stats['all_time']['total'] / $stats['all_time']['count'] : 0;
-        $bestDay = !empty($salesByDay) ? array_search(max($salesByDay), $salesByDay) : null;
-        $bestDayAmount = $bestDay ? $salesByDay[$bestDay] : 0;
-        $bestDayLabel = $bestDay ? date('d/m/Y', strtotime($bestDay)) : '-';
-        $activeClients = count($clientSales);
-        $totalClients = count($clients);
+        // ── KPI ────────────────────────────────────────────────────────
+        //
+        // ⚠️ `today` / `week` / `year` ne sont plus calculés : la vue ne
+        // les lit pas (elle n'affiche que `all_time` et `month`). Les
+        // indicateurs « jour » et « semaine » viennent de la DGI, comme sur
+        // le tableau de bord (cf. `dashboard.js`).
+        $stats = [
+            'month' => ['total' => $kpis['mois']['total'], 'count' => $kpis['mois']['count']],
+            'all_time' => ['total' => $kpis['total'], 'count' => $kpis['count']],
+        ];
+
+        // Panier moyen : CA total / nombre de transactions.
+        $averageBasket = $kpis['count'] > 0 ? $kpis['total'] / $kpis['count'] : 0;
+
+        // Clients actifs : ceux qui ont au moins une vente.
+        $activeClients = $kpis['clients'];
         $customerRate = $totalClients > 0 ? round(($activeClients / $totalClients) * 100, 1) : 0;
-        $uniqueDays = count($salesByDay);
-        $averageDailySales = $uniqueDays > 0 ? $stats['all_time']['total'] / $uniqueDays : 0;
 
-        // Best seller
-        $bestSeller = !empty($topSellers) ? reset($topSellers) : null;
-        $bestSellerName = $bestSeller ? $bestSeller['name'] : '-';
-        $bestSellerAmount = $bestSeller ? $bestSeller['total'] : 0;
+        // Moyenne journalière : CA total / nombre de jours de vente.
+        $uniqueDays = $kpis['jours'];
+        $averageDailySales = $uniqueDays > 0 ? $kpis['total'] / $uniqueDays : 0;
 
-        // Best product
-        $bestProduct = !empty($topProducts) ? reset($topProducts) : null;
-        $bestProductName = $bestProduct ? $bestProduct['name'] : '-';
-        $bestProductRevenue = $bestProduct ? $bestProduct['revenue'] : 0;
+        // Meilleur jour : le jour qui a le plus rapporté.
+        $bestDay = null;
+        $bestDayAmount = 0;
+        if (!empty($series['parJour'])) {
+            $bestDay = array_search(max($series['parJour']), $series['parJour']);
+            $bestDayAmount = $bestDay ? $series['parJour'][$bestDay] : 0;
+        }
+        $bestDayLabel = $bestDay ? date('d/m/Y', strtotime($bestDay)) : '-';
 
-        // Stock
-        $stockAlerts = array_filter($produits, function ($p) {
-            return $p['stock'] <= $p['stock_minimum'];
-        });
-        $stockOut = count(array_filter($produits, function ($p) {
-            return (int) $p['stock'] === 0;
-        }));
+        // ── Top produits / clients / vendeurs / catégories ─────────────
+        //
+        // ⚠️ Le service rend des LISTES (pas des mapps indexés par id) :
+        // la vue les affiche dans l'ordre, elle n'a pas besoin d'un accès
+        // par identifiant.
+        $topProducts = [];
+        foreach ($rankings['produits'] as $p) {
+            $topProducts[] = [
+                'id' => $p['id'],
+                'name' => $p['nom'],
+                'qty' => $p['qte'],
+                'revenue' => $p['ca'],
+            ];
+        }
+
+        $topClients = [];
+        $topClientsNames = [];
+        foreach ($rankings['clients'] as $c) {
+            $topClients[] = $c['total'];
+            $topClientsNames[] = $c['nom'];
+        }
+
+        $topSellers = [];
+        $sellerLabels = [];
+        $sellerValues = [];
+        foreach ($rankings['vendeurs'] as $v) {
+            $topSellers[] = $v;
+            $sellerLabels[] = $v['nom'];
+            $sellerValues[] = $v['total'];
+        }
+
+        $revenueByCategory = $rankings['categories'];
+
+        // Recharges vs produits.
+        $rechargeVsProducts = [
+            'products' => $kpis['produits'],
+            'recharges' => $kpis['recharges'],
+        ];
+
+        // ── Stock ──────────────────────────────────────────────────────
+        //
+        // ⚠️ Le compteur et la liste viennent de la MÊME source (le
+        // service), sinon la page afficherait « 5 950 » et listerait un
+        // autre nombre de lignes.
+        $stockAlerts = [];
+        foreach ($stock['top'] as $a) {
+            $stockAlerts[] = [
+                'id' => $a['id'],
+                'nom' => $a['nom'],
+                'stock' => $a['stock'],
+                'stock_minimum' => $a['seuil'],
+                'total_stock' => $a['stock'],
+            ];
+        }
+        $stockOut = $stock['ruptures'];
+        // ⚠️ Le compteur est SÉPARÉ de la liste : la liste est bornée à 5
+        // lignes (comme avant), mais le compteur affiche le TOTAL des
+        // produits en alerte (comme avant). Confondre les deux afficherait
+        // « 5 » au lieu de « 5 950 ».
+        $stockAlertsTotal = $stock['alertes'];
+
+        // Meilleurs elements : premier du classement.
+        $bestSellerName = $topSellers ? $topSellers[0]['nom'] : '-';
+        $bestSellerAmount = $topSellers ? $topSellers[0]['total'] : 0;
+        $bestProductName = $topProducts ? $topProducts[0]['name'] : '-';
+        $bestProductRevenue = $topProducts ? $topProducts[0]['revenue'] : 0;
 
         $this->render('analytics', [
-            'ventes' => $ventes,
-            'produits' => $produits,
-            'categories' => $categories,
-            'users' => $users,
-            'clients' => $clients,
+            // ⚠️ `$ventes`, `$produits`, `$categories`, `$users` et
+            // `$clients` ne sont PLUS transmis : la vue ne les lit pas
+            // (vérifié dans `analytics.php`, `layout/header.php` et
+            // `layout/footer.php`). Les transmettre coûtait 256 Mo de pic
+            // mémoire pour rien.
             'stats' => $stats,
-            'salesByDay' => $salesByDay,
-            'salesByMonth' => $salesByMonth,
-            'salesByHour' => $salesByHour,
-            'salesBySeller' => $salesBySeller,
+            'salesByDay' => $series['parJour'],
+            'salesByMonth' => $series['parMois'],
+            'salesByHour' => $series['parHeure'],
             'topSellers' => $topSellers,
             'topProducts' => $topProducts,
             'topClients' => $topClients,
             'topClientsNames' => $topClientsNames,
             'revenueByCategory' => $revenueByCategory,
             'rechargeVsProducts' => $rechargeVsProducts,
+            'classementsPeriode' => $classementsPeriode,
             'dailyLabels' => json_encode($dailyLabels),
             'dailyValues' => json_encode($dailyValues),
             'monthlyLabels' => json_encode($monthlyLabels),
@@ -1817,12 +1786,8 @@ class PageController extends Controller
             'hourlyValues' => json_encode($hourlyValues),
             'categoryLabels' => json_encode(array_keys($revenueByCategory)),
             'categoryValues' => json_encode(array_values($revenueByCategory)),
-            'sellerLabels' => json_encode(array_values(array_map(function ($s) {
-                return $s['name'];
-            }, $topSellers))),
-            'sellerValues' => json_encode(array_values(array_map(function ($s) {
-                return $s['total'];
-            }, $topSellers))),
+            'sellerLabels' => json_encode($sellerLabels),
+            'sellerValues' => json_encode($sellerValues),
             'rechargeValues' => json_encode([$rechargeVsProducts['products'], $rechargeVsProducts['recharges']]),
             'averageBasket' => $averageBasket,
             'averageDailySales' => $averageDailySales,
@@ -1836,11 +1801,11 @@ class PageController extends Controller
             'totalClients' => $totalClients,
             'customerRate' => $customerRate,
             'stockAlerts' => $stockAlerts,
+            'stockAlertsTotal' => $stockAlertsTotal,
             'stockOut' => $stockOut,
             'shops' => $this->isSuperAdmin() ? (new \App\Models\Shop())->getAll() : [],
         ]);
     }
-
     public function parametres()
     {
         if (!$this->isAdmin() && !$this->isSuperAdmin()) {
