@@ -60,6 +60,7 @@ echo "Base jetable `{$nomBase}` creee.\n";
 $tables = [
     'shops', 'categories', 'taxes', 'type_client', 'utilisateurs', 'clients',
     'produits', 'product_batches', 'ventes', 'details_vente',
+    'ventes_archive', 'details_vente_archive',
     'hotel_chambres', 'hotel_sejours',
 ];
 foreach ($tables as $table) {

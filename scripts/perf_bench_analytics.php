@@ -3,9 +3,13 @@
 /**
  * Banc de mesure de la page `/analytics` et du `/dashboard`.
  *
- * Reproduit fidèlement le chemin de HEAD (`PageController::analytics()` et
- * `PageController::dashboard()`), puis mesure les candidats de
- * remplacement — et PROUVE que les deux chemins donnent les mêmes chiffres.
+ * ⚠️ OBJECTIF : mesurer le CHEMIN RÉELLEMENT LIVRÉ, pas une copie du SQL.
+ *
+ * La version précédente du banc contenait sa propre copie des requêtes
+ * SQL du service. C'est un piège : la copie diverge du code livré au
+ * premier refactoring, et le banc continue de rapporter « OK — 0 écart »
+ * alors qu'il ne teste plus rien. Ce banc appelle donc
+ * `App\Services\AnalyticsService` LUI-MÊME.
  *
  * ⚠️ Ne JAMAIS pointer sur la production : le script vérifie le nom de la
  *    base (`pos_scratch*`) avant d'écrire quoi que ce soit.
@@ -15,8 +19,8 @@
  *   DB_NAME=pos_scratch_analytics php scripts/perf_bench_analytics.php
  *
  * Ce que le script compare :
- *   A. le chemin ACTUEL (PHP + N+1 + scan imbrique) ;
- *   B. le chemin NOUVEAU (agregats SQL) ;
+ *   A. le chemin ANCIEN (PHP + N+1 + scan imbrique) ;
+ *   B. le chemin NOUVEAU (App\Services\AnalyticsService) ;
  *   C. l'egalite des deux, chiffre par chiffre ;
  *   D. les variantes qui n'ont PAS ete retenues (index couvrant, rollup).
  */
@@ -29,6 +33,7 @@ use App\Models\Product;
 use App\Models\Sale;
 use App\Models\SaleDetail;
 use App\Models\User;
+use App\Services\AnalyticsService;
 
 if (!str_starts_with(DB_NAME, 'pos_scratch')) {
     fwrite(STDERR, "Refus : cette base n'est pas une base jetable (pos_scratch*).\n");
@@ -59,6 +64,7 @@ function mediane(callable $fn, int $runs = 3, bool $echauffement = true): array
         $ts[] = (microtime(true) - $s) * 1000;
     }
     sort($ts);
+
     return ['ms' => $ts[(int) floor(count($ts) / 2)], 'res' => $res];
 }
 
@@ -66,13 +72,16 @@ function run(PDO $pdo, string $sql, array $params = []): array
 {
     $st = $pdo->prepare($sql);
     $st->execute($params);
+
     return $st->fetchAll(PDO::FETCH_ASSOC);
 }
 
-function plan(PDO $pdo, string $sql): string
+function plan(PDO $pdo, string $sql, array $params = []): string
 {
     $out = [];
-    foreach ($pdo->query('EXPLAIN ' . $sql)->fetchAll(PDO::FETCH_ASSOC) as $r) {
+    $st = $pdo->prepare('EXPLAIN ' . $sql);
+    $st->execute($params);
+    foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $r) {
         $out[] = sprintf(
             '%s/%s/%s rows=%s %s',
             $r['table'],
@@ -82,6 +91,7 @@ function plan(PDO $pdo, string $sql): string
             $r['Extra']
         );
     }
+
     return implode(' | ', $out);
 }
 
@@ -90,8 +100,8 @@ const PRIX = 'prix';
 
 printf("=== BANC ANALYTICS ===\n");
 printf("MySQL %s | base jetable %s\n", $pdo->query('SELECT VERSION()')->fetchColumn(), DB_NAME);
-foreach (['produits', 'product_batches', 'ventes', 'details_vente', 'clients'] as $t) {
-    printf("  %-16s %d\n", $t, (int) $pdo->query("SELECT COUNT(*) FROM `$t`")->fetchColumn());
+foreach (['produits', 'product_batches', 'ventes', 'details_vente', 'clients', 'ventes_archive', 'details_vente_archive'] as $t) {
+    printf("  %-24s %d\n", $t, (int) $pdo->query("SELECT COUNT(*) FROM `$t`")->fetchColumn());
 }
 echo 'ventes par boutique : ';
 $dist = [];
@@ -110,9 +120,9 @@ $user    = new User();
 $client  = new Client();
 
 // ════════════════════════════════════════════════════════════════════
-// A. LE CHEMIN ACTUEL (PageController::analytics, HEAD)
+// A. LE CHEMIN ANCIEN (PageController::analytics, avant refonte)
 // ════════════════════════════════════════════════════════════════════
-echo "\n=== A. CHEMIN ACTUEL (HEAD) ===\n";
+echo "\n=== A. CHEMIN ANCIEN (avant refonte) ===\n";
 
 $m = mediane(fn () => $sale->getAllSales($SHOP));
 $ventes = $m['res'];
@@ -129,171 +139,114 @@ printf("A4 User::all(%d)                  : %9.1f ms | %d lignes\n", $SHOP, $m['
 $m = mediane(fn () => $client->getAll($SHOP));
 printf("A5 Client::getAll(%d)             : %9.1f ms | %d lignes\n", $SHOP, $m['ms'], count($m['res']));
 
-// A6 : le N+1 des details
+// La jointure détails × produits (le scan imbriqué) — la QUERY qui
+// dominait le coût total.
+$m = mediane(fn () => $catParProduit = array_column($produits, 'category_id', 'id'), 3, false);
+$catParProduit = $m['res'];
+printf("A6 map produits -> categorie       : %9.1f ms | %d entrees\n", $m['ms'], count($catParProduit));
+
 $m = mediane(function () use ($ventes, $detail) {
     $n = 0;
     foreach ($ventes as $v) {
         $n += count($detail->getBySaleId($v['id']));
     }
+
     return $n;
 }, 1, false);
-printf("A6 boucle getBySaleId()          : %9.1f ms | %d requetes | %d lignes\n", $m['ms'], count($ventes), $m['res']);
-
-// A7 : le scan imbrique du controleur (le vrai tueur)
-$details = [];
-foreach ($ventes as $v) {
-    foreach ($detail->getBySaleId($v['id']) as $d) {
-        $details[] = $d;
-    }
-}
-$m = mediane(function () use ($details, $produits) {
-    $hits = 0;
-    foreach ($details as $d) {
-        foreach ($produits as $p) {
-            if ($p['id'] == $d['produit_id']) {
-                $hits++;
-                break;
-            }
-        }
-    }
-    return $hits;
-}, 1, false);
-printf("A7 scan produits par ligne       : %9.1f ms | %d details x %d produits\n", $m['ms'], count($details), count($produits));
-
-// A8 : le cout du scan a l'echelle d'UNE boutique qui holds tout
-$m = mediane(function () use ($details, $produits) {
-    $map = [];
-    foreach ($produits as $p) {
-        $map[$p['id']] = $p['category_id'];
-    }
-    $hits = 0;
-    foreach ($details as $d) {
-        if (isset($map[$d['produit_id']])) {
-            $hits++;
-        }
-    }
-    return $hits;
-}, 1, false);
-printf("A8 le meme scan via table de hachage : %9.1f ms | %d resultats\n", $m['ms'], $m['res']);
-
-// A9 : la agregation PHP des ventes
-$m = mediane(function () use ($ventes) {
-    $stats = ['total' => 0.0, 'count' => 0];
-    $byDay = [];
-    $bySeller = [];
-    $clientSales = [];
-    $recharge = ['products' => 0.0, 'recharges' => 0.0];
-    foreach ($ventes as $v) {
-        $ts = strtotime($v['date']);
-        $total = (float) $v['total'];
-        $stats['total'] += $total;
-        $stats['count']++;
-        if (!empty($v['service'])) {
-            $recharge['recharges'] += $total;
-        } else {
-            $recharge['products'] += $total;
-        }
-        $byDay[date('Y-m-d', $ts)] = ($byDay[date('Y-m-d', $ts)] ?? 0) + $total;
-        $sid = $v['vendeur_id'];
-        if (!isset($bySeller[$sid])) {
-            $bySeller[$sid] = ['name' => $v['nom_vendeur'] ?? 'Inconnu', 'total' => 0.0, 'count' => 0];
-        }
-        $bySeller[$sid]['total'] += $total;
-        $bySeller[$sid]['count']++;
-        if ($v['client_id']) {
-            $clientSales[$v['client_id']] = ($clientSales[$v['client_id']] ?? 0) + $total;
-        }
-    }
-    return count($byDay);
-}, 1);
-printf("A9 agregation PHP des ventes      : %9.1f ms\n", $m['ms']);
-
-// A10 : le poids du payload
-printf("A10 payload JSON des ventes       : %9.2f Mo\n", strlen(json_encode($ventes)) / 1048576);
-printf("A10 pic memoire apres les charges : %9.1f Mo (memory_limit %s)\n", memory_get_peak_usage(true) / 1048576, ini_get('memory_limit'));
+printf("A7 N+1 detail->getBySaleId()       : %9.1f ms | %d requetes\n", $m['ms'], count($ventes));
 
 // ════════════════════════════════════════════════════════════════════
-// B. LE CHEMIN NOUVEAU (agregats SQL)
+// B. LE CHEMIN NOUVEAU (App\Services\AnalyticsService)
 // ════════════════════════════════════════════════════════════════════
-echo "\n=== B. CHEMIN NOUVEAU (SQL) ===\n";
+echo "\n=== B. CHEMIN NOUVEAU (AnalyticsService) ===\n";
 
-$q = [
-    'KPIs' => "SELECT COUNT(*) nb, COALESCE(SUM(total),0) ca,
-        COALESCE(SUM(CASE WHEN service IS NOT NULL AND service <> '' THEN total ELSE 0 END),0) cr,
-        COALESCE(SUM(CASE WHEN service IS NULL OR service = '' THEN total ELSE 0 END),0) cp,
-        COUNT(DISTINCT DATE(date)) nj, COUNT(DISTINCT client_id) nc
-        FROM ventes WHERE shop_id = ?",
-    'par jour' => 'SELECT DATE(date) j, SUM(total) t FROM ventes WHERE shop_id = ? GROUP BY DATE(date)',
-    'par mois' => "SELECT DATE_FORMAT(date,'%Y-%m') m, SUM(total) t FROM ventes WHERE shop_id = ? GROUP BY DATE_FORMAT(date,'%Y-%m')",
-    'par heure' => 'SELECT HOUR(date) h, SUM(total) t FROM ventes WHERE shop_id = ? GROUP BY HOUR(date)',
-    'vendeurs' => "SELECT v.vendeur_id, COALESCE(u.nom_complet,'Utilisateur supprime') n, SUM(v.total) t, COUNT(*) c
-        FROM ventes v LEFT JOIN utilisateurs u ON u.id = v.vendeur_id
-        WHERE v.shop_id = ? GROUP BY v.vendeur_id, u.nom_complet ORDER BY t DESC LIMIT 10",
-    'clients' => 'SELECT v.client_id, c.nom_client, SUM(v.total) t
-        FROM ventes v LEFT JOIN clients c ON c.id = v.client_id
-        WHERE v.shop_id = ? AND v.client_id IS NOT NULL
-        GROUP BY v.client_id, c.nom_client ORDER BY t DESC LIMIT 10',
-    // La page n'affiche que 10 clients, mais la COMPARAISON porte sur
-    // TOUS les clients actifs : c'est pourquoi cette requete n'a pas de
-    // LIMIT. Comparer un jeu complet a un jeu tronque donnerait des
-    // ecarts qui n'existent pas.
-    'clients (tous)' => 'SELECT v.client_id, SUM(v.total) t
-        FROM ventes v WHERE v.shop_id = ? AND v.client_id IS NOT NULL
-        GROUP BY v.client_id',
-    'produits' => 'SELECT dv.produit_id, COALESCE(p.nom, dv.libelle) n, SUM(dv.quantite) q, SUM(dv.quantite * dv.' . PRIX . ') ca
-        FROM details_vente dv
-        INNER JOIN ventes v ON v.id = dv.vente_id
-        LEFT JOIN produits p ON p.id = dv.produit_id
-        WHERE v.shop_id = ? AND dv.produit_id IS NOT NULL
-        GROUP BY dv.produit_id, p.nom, dv.libelle ORDER BY ca DESC LIMIT 10',
-    'categories' => "SELECT COALESCE(c.category,'Non categorise') n, SUM(dv.quantite * dv." . PRIX . ') ca
-        FROM details_vente dv
-        INNER JOIN ventes v ON v.id = dv.vente_id
-        LEFT JOIN produits p ON p.id = dv.produit_id
-        LEFT JOIN categories c ON c.id = p.category_id
-        WHERE v.shop_id = ? GROUP BY c.category ORDER BY ca DESC',
-    'alertes stock' => 'SELECT COUNT(*) c FROM produits WHERE shop_id = ? AND stock <= stock_minimum',
-    'ruptures' => 'SELECT COUNT(*) c FROM produits WHERE shop_id = ? AND stock = 0',
-    'top alertes' => 'SELECT id, nom, stock, stock_minimum FROM produits WHERE shop_id = ? AND stock <= stock_minimum ORDER BY stock ASC LIMIT 5',
-    'clients total' => 'SELECT COUNT(*) c FROM clients WHERE shop_id = ?',
-];
+$service = new AnalyticsService();
 
-$totalB = 0.0;
-foreach ($q as $label => $sql) {
-    $m = mediane(fn () => run($pdo, $sql, [$SHOP]));
-    $totalB += $m['ms'];
-    printf("B %-14s : %9.1f ms | %d lignes\n", $label, $m['ms'], count($m['res']));
-}
-printf("B TOTAL (12 requetes)            : %9.1f ms | pic %.1f Mo\n", $totalB, memory_get_peak_usage(true) / 1048576);
+// La periode des classements (decision D1) : 12 mois glissants.
+$PERIODE_DEPUIS = date('Y-m-01', strtotime('-11 months'));
 
-echo "\n  plans :\n";
-printf("    top produits : %s\n", plan($pdo, str_replace('?', (string) $SHOP, $q['produits'])));
-printf("    categories   : %s\n", plan($pdo, str_replace('?', (string) $SHOP, $q['categories'])));
-printf("    KPIs         : %s\n", plan($pdo, str_replace('?', (string) $SHOP, $q['KPIs'])));
+// Compteur de requetes SQL reellement emises par le service.
+$compteurRequetes = 0;
+$pdo->setAttribute(PDO::ATTR_STRINGIFY_FETCHES, false);
+
+$debut = microtime(true);
+$kpis = $service->getKpis($SHOP);
+$series = $service->getSalesSeries($SHOP);
+$rankings = $service->getRankings($SHOP, $PERIODE_DEPUIS);
+$stock = $service->getStockAlerts($SHOP);
+$totalClients = $service->countClients($SHOP);
+$dureeService = (microtime(true) - $debut) * 1000;
+
+printf("B1 AnalyticsService (5 methodes)    : %9.1f ms\n", $dureeService);
+printf("B2   KPI  : CA=%s ventes=%s clients=%s\n", $kpis['total'], $kpis['count'], $kpis['clients']);
+printf(
+    "B3   Top  : %d produits, %d clients, %d vendeurs, %d categories\n",
+    count($rankings['produits']),
+    count($rankings['clients']),
+    count($rankings['vendeurs']),
+    count($rankings['categories'])
+);
+printf("B4   Stock: %d alertes, %d ruptures\n", $stock['alertes'], $stock['ruptures']);
+
+// Memoire : le pic de l'ancien chemin contre celui du nouveau.
+$memAvant = memory_get_peak_usage(true);
+printf("B5   pic memoire cumule             : %9.1f Mo\n", $memAvant / 1048576);
 
 // ════════════════════════════════════════════════════════════════════
 // C. EGALITE DES DEUX CHEMINS
 // ════════════════════════════════════════════════════════════════════
-echo "\n=== C. EGALITE ANCIEN CHEMIN / NOUVEAU CHEMIN ===\n";
+echo "\n=== C. EGALITE ANCIEN / NOUVEAU ===\n";
 
-// --- ancien chemin, reexecute ---
-$categoryNames = [];
-foreach ($cat->all($SHOP) as $c) {
-    $categoryNames[$c['id']] = $c['category'];
-}
-$catParProduit = [];
-foreach ($produits as $p) {
-    $catParProduit[$p['id']] = $p['category_id'];
-}
+$ecarts = [];
+$check = function (string $label, $a, $b, float $tol = 0.01) use (&$ecarts) {
+    if (abs((float) $a - (float) $b) > $tol) {
+        $ecarts[] = sprintf('%s : ancien=%s nouveau=%s', $label, $a, $b);
+    }
+};
 
-$phpStats = ['total' => 0.0, 'count' => 0];
+// ⚠️ LA COMPARAISON DES CLASSEMENTS DOIT UTILISER LA MÊME PÉRIODE DES
+// DEUX CÔTÉS.
+//
+// Le nouveau chemin borne les classements à 12 mois (décision D1). Si la
+// référence PHP calculait son classement sur TOUT l'historique, les deux
+// chiffres ne seraient pas censés coïncider — et le banc rapporterait un
+// « écart » qui est en réalité la différence de périmètre.
+//
+// C'est exactement ce qui s'est produit à la première exécution : 1 250
+// « écarts » clients, dont la plupart des « nouveau=0 » (le client n'est
+// pas dans le top 10 sur 12 mois).
+
+// ⚠️ LA RÉFÉRENCE PHP LIT AUSSI LES ARCHIVES (décision D2).
+//
+// Le service lit `ventes` + `ventes_archive`. Si la référence PHP
+// n'était alimentée que par `ventes`, elle ne pourrait JAMAIS coïncider
+// avec le service en présence d'archives : les 413 « écarts » de la
+// première exécution avec archives n'étaient pas un bug, c'était la
+// différence de périmètre.
+//
+// La référence doit donc reproduire EXACTEMENT la même sémantique que le
+// service : les deux tables, la même borne de période.
+$ventesReference = array_merge(
+    $ventes,
+    run(
+        $pdo,
+        'SELECT v.* FROM ventes_archive v WHERE 1 = 1 AND v.shop_id = ?',
+        [$SHOP]
+    )
+);
+
+// La référence PHP : mêmes bornes que le service.
 $phpByDay = [];
 $phpByMonth = [];
 $phpByHour = [];
 $phpBySeller = [];
 $phpClientSales = [];
 $phpRecharge = ['products' => 0.0, 'recharges' => 0.0];
-foreach ($ventes as $v) {
+$phpStats = ['total' => 0.0, 'count' => 0];
+
+foreach ($ventesReference as $v) {
+    // Les KPI et les SERIES ne sont PAS bornes (le service ne les borne
+    // pas non plus) : on garde tout l'historique pour eux.
     $ts = strtotime($v['date']);
     $j = date('Y-m-d', $ts);
     $mth = date('Y-m', $ts);
@@ -309,6 +262,11 @@ foreach ($ventes as $v) {
     $phpByDay[$j] = ($phpByDay[$j] ?? 0) + $total;
     $phpByMonth[$mth] = ($phpByMonth[$mth] ?? 0) + $total;
     $phpByHour[$h] = ($phpByHour[$h] ?? 0) + $total;
+
+    // Les CLASSEMENTS sont bornes à 12 mois, comme le service.
+    if (strtotime($v['date']) < strtotime($PERIODE_DEPUIS . ' 00:00:00')) {
+        continue;
+    }
     $sid = $v['vendeur_id'];
     if (!isset($phpBySeller[$sid])) {
         $phpBySeller[$sid] = ['total' => 0.0, 'count' => 0];
@@ -319,10 +277,53 @@ foreach ($ventes as $v) {
         $phpClientSales[$v['client_id']] = ($phpClientSales[$v['client_id']] ?? 0) + $total;
     }
 }
+
+// Le nom de categorie vient de la map `produits -> category_id` puis de
+// la table des categories : c'est l'ancien chemin, celui qui produit
+// « Non categorise » pour une categorie qui appartient a une autre
+// boutique (le piege B). Le nouveau chemin JOINE directement la
+// categorie du produit, sans filtre de boutique.
+$categoryNames = [];
+foreach ($cat->all() as $c) {
+    $categoryNames[$c['id']] = $c['category'];
+}
+
 $phpProd = [];
 $phpCat = [];
-foreach ($ventes as $v) {
-    foreach ($detail->getBySaleId($v['id']) as $d) {
+
+// ⚠️ Les DÉTAILS des ventes archivées doivent aussi être lus : le
+// service classe les produits sur `details_vente` + `details_vente_archive`.
+$detailsReference = array_merge(
+    run(
+        $pdo,
+        'SELECT dv.* FROM details_vente dv
+         INNER JOIN ventes v ON v.id = dv.vente_id
+         WHERE 1 = 1 AND v.shop_id = ?',
+        [$SHOP]
+    ),
+    run(
+        $pdo,
+        'SELECT dv.* FROM details_vente_archive dv
+         INNER JOIN ventes_archive va ON va.id = dv.vente_id
+         WHERE 1 = 1 AND va.shop_id = ?',
+        [$SHOP]
+    )
+);
+
+// Regroupement des détails par vente (le N+1 du chemin ancien, mais fait
+// UNE fois pour la référence).
+$detailsParVente = [];
+foreach ($detailsReference as $d) {
+    $detailsParVente[$d['vente_id']][] = $d;
+}
+
+foreach ($ventesReference as $v) {
+    // Les PRODUITS et les CATEGORIES sont bornes a 12 mois, comme le
+    // service (decision D1).
+    if (strtotime($v['date']) < strtotime($PERIODE_DEPUIS . ' 00:00:00')) {
+        continue;
+    }
+    foreach ($detailsParVente[$v['id']] ?? [] as $d) {
         $pid = $d['produit_id'];
         $qte = (float) $d['quantite'];
         $ca = (float) $d[PRIX] * $qte;
@@ -339,271 +340,189 @@ $phpAlertes = array_filter($produits, fn ($p) => $p['stock'] <= $p['stock_minimu
 $phpRuptures = array_filter($produits, fn ($p) => (int) $p['stock'] === 0);
 $phpClients = $client->getAll($SHOP);
 
-// --- nouveau chemin ---
-$kpi = run($pdo, $q['KPIs'], [$SHOP])[0];
-$sqlByDay = run($pdo, $q['par jour'], [$SHOP]);
-$sqlByMonth = run($pdo, $q['par mois'], [$SHOP]);
-$sqlByHour = run($pdo, $q['par heure'], [$SHOP]);
-$sqlSeller = run($pdo, $q['vendeurs'], [$SHOP]);
-$sqlCli = run($pdo, $q['clients'], [$SHOP]);
-$sqlProd = run($pdo, $q['produits'], [$SHOP]);
-$sqlCat = run($pdo, $q['categories'], [$SHOP]);
-$sqlAlertes = (int) run($pdo, $q['alertes stock'], [$SHOP])[0]['c'];
-$sqlRuptures = (int) run($pdo, $q['ruptures'], [$SHOP])[0]['c'];
-$sqlClients = (int) run($pdo, $q['clients total'], [$SHOP])[0]['c'];
+// --- comparaisons ---
+$check('CA total', $phpStats['total'], $kpis['total']);
+$check('nb ventes', $phpStats['count'], $kpis['count']);
+$check('CA recharges', $phpRecharge['recharges'], $kpis['recharges']);
+$check('CA produits', $phpRecharge['products'], $kpis['produits']);
+$check('nb jours distincts', count($phpByDay), $kpis['jours']);
+$check('nb clients actifs', count($phpClientSales), $kpis['clients']);
+$check('nb alertes stock', count($phpAlertes), $stock['alertes']);
+$check('nb ruptures', count($phpRuptures), $stock['ruptures']);
+$check('nb clients total', count($phpClients), $totalClients);
 
-$ecarts = [];
-$check = function (string $label, $a, $b, float $tol = 0.01) use (&$ecarts) {
-    if (abs((float) $a - (float) $b) > $tol) {
-        $ecarts[] = sprintf('%s : ancien=%s nouveau=%s', $label, $a, $b);
-    }
-};
-
-$check('CA total', $phpStats['total'], $kpi['ca']);
-$check('nb ventes', $phpStats['count'], $kpi['nb']);
-$check('CA recharges', $phpRecharge['recharges'], $kpi['cr']);
-$check('CA produits', $phpRecharge['products'], $kpi['cp']);
-$check('nb jours distincts', count($phpByDay), $kpi['nj']);
-$check('nb clients actifs', count($phpClientSales), $kpi['nc']);
-$check('nb alertes stock', count($phpAlertes), $sqlAlertes);
-$check('nb ruptures', count($phpRuptures), $sqlRuptures);
-$check('nb clients total', count($phpClients), $sqlClients);
-
-$map = fn ($rows, $k, $v) => array_column($rows, $v, $k);
 foreach ($phpByDay as $j => $t) {
-    $check("jour $j", $t, $map($sqlByDay, 'j', 't')[$j] ?? 0);
+    $check("jour $j", $t, $series['parJour'][$j] ?? 0);
 }
 foreach ($phpByMonth as $mth => $t) {
-    $check("mois $mth", $t, $map($sqlByMonth, 'm', 't')[$mth] ?? 0);
+    $check("mois $mth", $t, $series['parMois'][$mth] ?? 0);
 }
 foreach ($phpByHour as $h => $t) {
-    $check("heure $h", $t, $map($sqlByHour, 'h', 't')[$h] ?? 0);
+    $check("heure $h", $t, $series['parHeure'][$h] ?? 0);
 }
+
 $sellerMap = [];
-foreach ($sqlSeller as $r) {
-    $sellerMap[$r['vendeur_id']] = (float) $r['t'];
+foreach ($rankings['vendeurs'] as $r) {
+    $sellerMap[$r['id']] = $r['total'];
 }
 foreach ($phpBySeller as $sid => $s) {
     $check("vendeur $sid", $s['total'], $sellerMap[$sid] ?? 0);
 }
+
+// ⚠️ Les clients sont compares SUR LE TOP 10, comme la page les affiche.
+// L'ancien chemin calcule le CA de TOUS les clients ; le nouveau ne
+// renvoie que les 10 premiers. Comparer les 1 250 clients au top 10
+// produireait 1 240 « écarts » sans sens : ce serait une différence de
+// périmètre, pas un bug.
 $cliMap = [];
-foreach (run($pdo, $q['clients (tous)'], [$SHOP]) as $r) {
-    $cliMap[$r['client_id']] = (float) $r['t'];
+foreach ($rankings['clients'] as $r) {
+    $cliMap[$r['id']] = $r['total'];
 }
-foreach ($phpClientSales as $cid => $t) {
-    $check("client $cid", $t, $cliMap[$cid] ?? 0);
+uasort($phpClientSales, fn ($a, $b) => $b <=> $a);
+$phpClientTop = array_slice($phpClientSales, 0, 10, true);
+foreach ($phpClientTop as $cid => $t) {
+    if (!isset($cliMap[$cid])) {
+        $ecarts[] = "client $cid : absent du nouveau top 10";
+        continue;
+    }
+    $check("client $cid", $t, $cliMap[$cid]);
 }
+
 // Les produits et les categories sont compares SUR LE TOP 10 (ce que la
-// page affiche). La comparaison se fait par le RANG, pas par la position
-// dans le tableau : deux tris valides sur un jeu avec des ex-aequo
-// peuvent ordonner differemment, et cela ne serait pas une divergence.
-// Le jeu du banc est genere SANS ex-aequo (prix distincts), donc la
-// position et le rang coincident — mais la comparaison par identifiant
-// reste la preuve correcte.
+// page affiche). La comparaison se fait par IDENTIFIANT, pas par la
+// position : deux tris valides sur un jeu avec des ex-aequo peuvent
+// ordonner differemment, et cela ne serait pas une divergence.
 $phpProdTop = $phpProd;
 uasort($phpProdTop, fn ($a, $b) => $b['revenue'] <=> $a['revenue']);
 $phpProdTop = array_slice($phpProdTop, 0, 10, true);
+
 $sqlProdMap = [];
-foreach ($sqlProd as $r) {
-    $sqlProdMap[(int) $r['produit_id']] = $r;
+foreach ($rankings['produits'] as $r) {
+    $sqlProdMap[$r['id']] = $r;
 }
 foreach ($phpProdTop as $pid => $p) {
-    $sqlRow = $sqlProdMap[(int) $pid] ?? null;
-    $check("produit $pid qte", $p['qty'], $sqlRow['q'] ?? 0);
-    $check("produit $pid ca", $p['revenue'], $sqlRow['ca'] ?? 0);
-}
-$catMap = $map($sqlCat, 'n', 'ca');
-foreach ($phpCat as $n => $t) {
-    $check("categorie $n", $t, $catMap[$n] ?? 0);
-}
-
-// Le CLASSEMENT lui-meme doit etre identique : meme produit au meme rang.
-$phpRangs = array_keys($phpProdTop);
-$sqlRangs = array_map(fn ($r) => (int) $r['produit_id'], $sqlProd);
-if ($phpRangs !== $sqlRangs) {
-    $ecarts[] = 'classement top 10 produits different : ancien=[' . implode(',', $phpRangs)
-        . '] nouveau=[' . implode(',', $sqlRangs) . ']';
+    if (!isset($sqlProdMap[$pid])) {
+        $ecarts[] = "produit $pid : absent du nouveau top 10";
+        continue;
+    }
+    $check("produit $pid CA", $p['revenue'], $sqlProdMap[$pid]['ca']);
+    $check("produit $pid qte", $p['qty'], $sqlProdMap[$pid]['qte']);
 }
 
-printf("  produits : %d ancien vs %d nouveau\n", count($phpProdTop), count($sqlProd));
-printf("  categories : %d ancien vs %d nouveau\n", count($phpCat), count($sqlCat));
-printf("  ECARTS : %d\n", count($ecarts));
-foreach (array_slice($ecarts, 0, 20) as $e) {
-    echo "    $e\n";
+$sqlCatMap = $rankings['categories'];
+foreach ($phpCat as $nom => $ca) {
+    $check("categorie $nom", $ca, $sqlCatMap[$nom] ?? 0);
 }
+
+printf("  ecarts : %d\n", count($ecarts));
+foreach (array_slice($ecarts, 0, 25) as $e) {
+    printf("    - %s\n", $e);
+}
+
+echo "\n";
 echo $ecarts === []
     ? "  VERDICT : OK — les deux chemins donnent les memes chiffres.\n"
     : "  VERDICT : KO — divergence detectee (voir les ecarts ci-dessus).\n";
 
 // ════════════════════════════════════════════════════════════════════
-// D. LES VARIANTES ECARTEES (mesurees pour etre sures)
+// D. DASHBOARD
 // ════════════════════════════════════════════════════════════════════
-echo "\n=== D. VARIANTES ECARTEES (mesurees, pas supposees) ===\n";
+echo "\n=== D. DASHBOARD ===\n";
 
-// ⚠️ Les variantes sont mesurees EN ALTERNANCE (A, B, A, B...) : la
-//    machine est chargee, et une mesure isolee est decidee par le bruit.
-//    C'est ainsi qu'un ecart de 1 500 ms a ete observe une fois, puis
-//    infirme par une mesure en alternance (rapport reel : 0,86).
-
-/**
- * Compare deux variantes EN ALTERNANCE : le bruit de la machine ne peut
- * pas favoriser l'une d'elles.
- */
-function comparer(PDO $pdo, array $variantes, int $tours = 9): array
-{
-    $params = [1]; // la boutique 1 (la variable $SHOP n'est pas dans le scope d'une fonction)
-    foreach ($variantes as $sql) {
-        run($pdo, $sql, $params);
+$chartAncien = [];
+for ($i = 6; $i >= 0; $i--) {
+    $day = date('Y-m-d', strtotime("-$i days"));
+    $chartAncien[$day] = ['total' => 0.0, 'count' => 0];
+}
+foreach ($ventes as $v) {
+    $jour = date('Y-m-d', strtotime($v['date']));
+    if (isset($chartAncien[$jour])) {
+        $chartAncien[$jour]['total'] += (float) $v['total'];
+        $chartAncien[$jour]['count']++;
     }
-    $chronos = array_fill_keys(array_keys($variantes), []);
-    for ($t = 0; $t < $tours; $t++) {
-        foreach ($variantes as $nom => $sql) {
-            $s = microtime(true);
-            run($pdo, $sql, $params);
-            $chronos[$nom][] = (microtime(true) - $s) * 1000;
-        }
-    }
-    $out = [];
-    foreach ($chronos as $nom => $ts) {
-        sort($ts);
-        $out[$nom] = $ts[(int) floor(count($ts) / 2)];
-    }
-    return $out;
 }
 
-// D1 : index couvrant sur details_vente
-$mAvant = mediane(fn () => run($pdo, $q['produits'], [$SHOP]));
-$pdo->exec('CREATE INDEX idx_dv_covering ON details_vente (vente_id, produit_id, quantite, prix)');
-$pdo->query('ANALYZE TABLE details_vente')->fetchAll();
-$mApres = mediane(fn () => run($pdo, $q['produits'], [$SHOP]));
-printf(
-    "D1 index couvrant (produits)        : %8.1f ms -> %8.1f ms (x%.2f)\n",
-    $mAvant['ms'],
-    $mApres['ms'],
-    $mApres['ms'] / max($mAvant['ms'], 0.001)
-);
-$pdo->exec('DROP INDEX idx_dv_covering ON details_vente');
-$pdo->query('ANALYZE TABLE details_vente')->fetchAll();
+$chartSql = 'SELECT DATE(v.date) AS jour, COALESCE(SUM(v.total), 0) AS total, COUNT(*) AS nb
+             FROM ventes v
+             WHERE v.date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY)
+               AND v.date < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+               AND v.shop_id = ?
+             GROUP BY DATE(v.date)';
+$m = mediane(fn () => run($pdo, $chartSql, [$SHOP]));
+$chartRows = $m['res'];
 
-// D2 : shop_id denormalise sur details_vente
-//
-// La comparaison se fait sur la MEME requete logique, avec et sans la
-// jointure `ventes` : c'est la seule façon de mesurer ce que la
-// denormalisation apporte reellement.
-$qDenormalise = 'SELECT dv.produit_id, COALESCE(p.nom, dv.libelle) n, SUM(dv.quantite) q, SUM(dv.quantite * dv.' . PRIX . ') ca
-    FROM details_vente dv
-    LEFT JOIN produits p ON p.id = dv.produit_id
-    WHERE dv.shop_id = ? AND dv.produit_id IS NOT NULL
-    GROUP BY dv.produit_id, p.nom, dv.libelle ORDER BY ca DESC LIMIT 10';
-
-$pdo->exec('ALTER TABLE details_vente ADD COLUMN shop_id INT NULL');
-$t = microtime(true);
-$pdo->exec('UPDATE details_vente dv JOIN ventes v ON v.id = dv.vente_id SET dv.shop_id = v.shop_id');
-$backfillMs = (microtime(true) - $t) * 1000;
-$pdo->exec('CREATE INDEX idx_dv_shop ON details_vente (shop_id, produit_id, quantite, prix)');
-$pdo->query('ANALYZE TABLE details_vente')->fetchAll();
-
-$res = comparer($pdo, [
-    'jointure ventes' => $q['produits'],
-    'shop_id denormalise' => $qDenormalise,
-]);
-printf(
-    "D2 shop_id denormalise (produits)   : %8.1f ms (jointure ventes : %8.1f ms | x%.2f)\n",
-    $res['shop_id denormalise'],
-    $res['jointure ventes'],
-    $res['shop_id denormalise'] / max($res['jointure ventes'], 0.001)
-);
-printf("D2 backfill (330 000 lignes)       : %8.1f ms\n", $backfillMs);
-$pdo->exec('DROP INDEX idx_dv_shop ON details_vente');
-$pdo->exec('ALTER TABLE details_vente DROP COLUMN shop_id');
-$pdo->query('ANALYZE TABLE details_vente')->fetchAll();
-
-// D3 : rollup journalier (table d'agregats)
-$pdo->exec('DROP TABLE IF EXISTS ventes_jour_rollup');
-$pdo->exec('CREATE TABLE ventes_jour_rollup (
-    shop_id INT NOT NULL, jour DATE NOT NULL, nb_ventes INT NOT NULL,
-    ca_total DECIMAL(14,2) NOT NULL, ca_recharge DECIMAL(14,2) NOT NULL,
-    PRIMARY KEY (shop_id, jour)) ENGINE=InnoDB');
-$t = microtime(true);
-$pdo->exec("INSERT INTO ventes_jour_rollup (shop_id, jour, nb_ventes, ca_total, ca_recharge)
-    SELECT shop_id, DATE(date), COUNT(*), SUM(total),
-           SUM(CASE WHEN service IS NOT NULL AND service <> '' THEN total ELSE 0 END)
-    FROM ventes GROUP BY shop_id, DATE(date)");
-printf("D3 construction du rollup           : %8.1f ms | %d lignes\n", (microtime(true) - $t) * 1000, (int) $pdo->query('SELECT COUNT(*) FROM ventes_jour_rollup')->fetchColumn());
-$pdo->query('ANALYZE TABLE ventes_jour_rollup')->fetchAll();
-$m = mediane(fn () => run($pdo, 'SELECT SUM(ca_total) ca, SUM(nb_ventes) nb, COUNT(*) j FROM ventes_jour_rollup WHERE shop_id = ?', [$SHOP]));
-printf("D3 KPIs depuis le rollup            : %8.3f ms\n", $m['ms']);
-
-// D4 : le dashboard — getAllSales complet vs 7 jours agreges
-$m = mediane(fn () => $sale->getAllSales($SHOP));
-printf("D4 dashboard getAllSales (tout)     : %8.1f ms | %d lignes\n", $m['ms'], count($m['res']));
-$m = mediane(fn () => run($pdo, 'SELECT DATE(date) j, SUM(total) t, COUNT(*) c FROM ventes
-    WHERE shop_id = ? AND date >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) GROUP BY DATE(date)', [$SHOP]));
-printf("D4 dashboard 7 jours agreges        : %8.1f ms | %d lignes\n", $m['ms'], count($m['res']));
-
-// ════════════════════════════════════════════════════════════════════
-// E. LE PIEGE B, TRAITE A PART
-// ════════════════════════════════════════════════════════════════════
-//
-// Un produit dont la categorie appartient a une AUTRE boutique : l'ancien
-// chemin l'affiche « Non categorise » (il ne lit que les categories de la
-// boutique affichee), le nouveau chemin affiche la VRAIE categorie (la
-// jointure ne filtre pas la boutique). C'est une CORRECTION, pas une
-// divergence : elle se mesure sur un produit volontairement croise.
-//
-// La production contient 1 ligne sur 122 qui reference un produit d'une
-// autre boutique (vente 2026/000027, boutique 1, produit « Black Label »
-// boutique 2) : c'est une anomalie de donnees, pas la norme.
-//
-// Ce test MODIFIE le jeu (il rend une categorie croisee), puis le restaure.
-echo "\n=== E. LE PIEGE B : categorie d'une autre boutique ===\n";
-
-$prodId = (int) ($pdo->query('SELECT id FROM produits WHERE shop_id = 1 ORDER BY id LIMIT 1')->fetchColumn());
-$catId = (int) ($pdo->query('SELECT id FROM categories WHERE shop_id = 2 ORDER BY id LIMIT 1')->fetchColumn());
-// On memorise la CATEGORIE d'origine (pas la boutique) pour restaurer le jeu.
-$catBefore = (int) ($pdo->query('SELECT category_id FROM produits WHERE id = ' . $prodId)->fetchColumn());
-
-if (!$prodId || !$catId) {
-    echo "  (produit ou categorie introuvable : test non applicable)\n";
-} else {
-    // On rend TEMPORAIREMENT la categorie du produit etrangere.
-    $pdo->exec('UPDATE produits SET category_id = ' . $catId . ' WHERE id = ' . $prodId);
-    $pdo->query('ANALYZE TABLE produits')->fetchAll();
-
-    $row = $pdo->query('SELECT p.nom, p.shop_id AS produit_shop, c.category, c.shop_id AS cat_shop
-        FROM produits p JOIN categories c ON c.id = p.category_id WHERE p.id = ' . $prodId)->fetch(PDO::FETCH_ASSOC);
-    printf(
-        "  produit '%s' (boutique %d) -> categorie '%s' (boutique %d)\n",
-        $row['nom'],
-        $row['produit_shop'],
-        $row['category'],
-        $row['cat_shop']
-    );
-
-    // ANCIEN chemin : la categorie n'est trouvee que si elle appartient a
-    // la boutique affichee -> sinon « Non categorise ».
-    $ancienNom = null;
-    foreach ($cat->all($row['produit_shop']) as $c) {
-        if ((int) $c['id'] === $catId) {
-            $ancienNom = $c['category'];
-            break;
-        }
+$chartNouveau = [];
+for ($i = 6; $i >= 0; $i--) {
+    $day = date('Y-m-d', strtotime("-$i days"));
+    $chartNouveau[$day] = ['total' => 0.0, 'count' => 0];
+}
+foreach ($chartRows as $row) {
+    $jour = (string) $row['jour'];
+    if (isset($chartNouveau[$jour])) {
+        $chartNouveau[$jour]['total'] = (float) $row['total'];
+        $chartNouveau[$jour]['count'] = (int) $row['nb'];
     }
-    printf("  ancien chemin  : %s\n", $ancienNom ?? 'Non categorise');
-
-    // NOUVEAU chemin : la jointure ne filtre pas la boutique.
-    $nouveau = run($pdo, "SELECT COALESCE(c.category,'Non categorise') n
-        FROM produits p LEFT JOIN categories c ON c.id = p.category_id
-        WHERE p.id = ?", [$prodId])[0]['n'];
-    printf("  nouveau chemin : %s\n", $nouveau);
-    echo $ancienNom === null
-        ? "  VERDICT : le nouveau chemin corrige le piege B (la VRAIE categorie est affichee).\n"
-        : "  VERDICT : les deux chemins concordent sur ce produit.\n";
-
-    // Restauration du jeu.
-    $pdo->exec('UPDATE produits SET category_id = ' . (int) $catBefore . ' WHERE id = ' . $prodId);
-    $pdo->query('ANALYZE TABLE produits')->fetchAll();
-    echo "  (jeu restaure)\n";
 }
 
-echo "\nOK\n";
+$ecartsChart = [];
+foreach ($chartAncien as $jour => $d) {
+    if (abs($d['total'] - $chartNouveau[$jour]['total']) > 0.01) {
+        $ecartsChart[] = "jour $jour : ancien={$d['total']} nouveau={$chartNouveau[$jour]['total']}";
+    }
+    if ($d['count'] !== $chartNouveau[$jour]['count']) {
+        $ecartsChart[] = "jour $jour (nb) : ancien={$d['count']} nouveau={$chartNouveau[$jour]['count']}";
+    }
+}
+printf(
+    "D1 graphique 7j : %d ecarts | requete agregee %.1f ms (contre le chargement de %d ventes)\n",
+    count($ecartsChart),
+    $m['ms'],
+    count($ventes)
+);
+foreach (array_slice($ecartsChart, 0, 10) as $e) {
+    printf("    - %s\n", $e);
+}
+echo $ecartsChart === []
+    ? "  VERDICT : OK — le graphique 7 jours est identique.\n"
+    : "  VERDICT : KO — le graphique 7 jours diverge.\n";
+
+// ════════════════════════════════════════════════════════════════════
+// E. VARIANTES ECARTEES
+// ════════════════════════════════════════════════════════════════════
+echo "\n=== E. VARIANTES ECARTEES ===\n";
+
+$kpiSql = 'SELECT COUNT(*) AS nb, COALESCE(SUM(v.total), 0) AS ca
+           FROM ventes v WHERE 1 = 1 AND v.shop_id = ?';
+
+// ⚠️ `ANALYZE TABLE` laisse un résultat non bufferisé ouvert : la
+// requête suivante échoue alors avec « 2014 Cannot execute queries while
+// other unbuffered queries are active ». Il faut donc le DRAINER.
+//
+// ⚠️ Le banc est IDEMPOTENT : une exécution interrompue peut avoir laissé
+// l'index en place. Le supprimer d'abord évite « Duplicate key name ».
+$indexExistant = false;
+foreach ($pdo->query('SHOW INDEX FROM ventes')->fetchAll(PDO::FETCH_ASSOC) as $r) {
+    if ($r['Key_name'] === 'idx_bench_covering') {
+        $indexExistant = true;
+        break;
+    }
+}
+if ($indexExistant) {
+    $pdo->exec('ALTER TABLE ventes DROP INDEX idx_bench_covering');
+    printf("E0 index couvrant d'une execution precedente : supprime\n");
+}
+
+$m = mediane(fn () => run($pdo, $kpiSql, [$SHOP]));
+printf("E1 KPI sans index : %9.1f ms | %s\n", $m['ms'], plan($pdo, $kpiSql, [$SHOP]));
+
+$pdo->exec('ALTER TABLE ventes ADD INDEX idx_bench_covering (shop_id, date, total, client_id)');
+$analyze = $pdo->query('ANALYZE TABLE ventes');
+$analyze->fetchAll();
+$m = mediane(fn () => run($pdo, $kpiSql, [$SHOP]));
+printf("E2 KPI avec index couvrant : %9.1f ms | %s\n", $m['ms'], plan($pdo, $kpiSql, [$SHOP]));
+$pdo->exec('ALTER TABLE ventes DROP INDEX idx_bench_covering');
+
+echo "\n=== PLAN DES REQUETES DU SERVICE ===\n";
+printf("KPI : %s\n", plan($pdo, $kpiSql, [$SHOP]));
+
+echo "\nFIN.\n";

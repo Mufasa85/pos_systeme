@@ -38,13 +38,19 @@ try {
         // dgi_attempts, dgi_last_error, dgi_response) sont copiées avec le
         // reste : sans cela, l'information de synchronisation DGI serait
         // perdue au bout de 3 mois (cf. migration 2026_10_27).
-        $sql = 'INSERT INTO ventes_archive 
-                    (id, numero_facture, invoice_type, est_hotel, client_id, sous_total_ht, tva, total, payments, 
+        //
+        // Les colonnes de FIDÉLITÉ (points_utilises, valeur_points_fc) sont
+        // copiées aussi : sans elles, la ligne « Points fidélité » et le
+        // net à payer disparaîtraient du ticket d'une facture archivée.
+        $sql = 'INSERT INTO ventes_archive
+                    (id, numero_facture, invoice_type, est_hotel, client_id, sous_total_ht, tva, total, payments,
                      vendeur_id, shop_id, date, dateDGI, qrCode, codeDEFDGI, counters, nim, comment, service,
-                     dgi_invoice_number, dgi_status, dgi_synced_at, dgi_attempts, dgi_last_error, dgi_response)
+                     dgi_invoice_number, dgi_status, dgi_synced_at, dgi_attempts, dgi_last_error, dgi_response,
+                     points_utilises, valeur_points_fc)
                 SELECT id, numero_facture, invoice_type, est_hotel, client_id, sous_total_ht, tva, total, payments,
                        vendeur_id, shop_id, date, dateDGI, qrCode, codeDEFDGI, counters, nim, comment, service,
-                       dgi_invoice_number, dgi_status, dgi_synced_at, dgi_attempts, dgi_last_error, dgi_response
+                       dgi_invoice_number, dgi_status, dgi_synced_at, dgi_attempts, dgi_last_error, dgi_response,
+                       points_utilises, valeur_points_fc
                 FROM ventes WHERE date < ?';
         $stmt = $db->prepare($sql);
         $stmt->execute([$cutoffDate]);

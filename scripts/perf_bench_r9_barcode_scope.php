@@ -1,8 +1,20 @@
 <?php
 /**
- * Mesure le RISQUE R9 : le code-barres n'est PAS scoped à la boutique.
+ * ARCHIVE — mesurait le RISQUE R9 AVANT la correction (2026-12-05).
  *
- * Trois faits à établir par la mesure, pas par la lecture du code :
+ * ⚠️ CE SCRIPT MESURE LE BUG, PLUS LE CORRECTIF. Il est conservé comme
+ *    trace de la mesure qui a motivé la bascule P1 (il evaluate le
+ *    comportement ANCIEN : UNIQUE global, scanner non scopé).
+ *
+ *    Pour vérifier l'état ACTUEL, utiliser :
+ *      - `scripts/verify_migration_code_barres_par_boutique.php`
+ *        (la migration + les 4 contraintes, sur base jetable) ;
+ *      - `scripts/verify_p1_migration_full_copy.php`
+ *        (la migration sur une copie COMPLETE de `pos_system`) ;
+ *      - `scripts/verify_p1_code_barres_scope.php`
+ *        (lecture seule sur la base réelle : index, orphans, coût).
+ *
+ * Trois faits qu'il établissait, par la mesure :
  *
  *   1. `GET /api/produit?code_barres=` (le chemin du SCANNER) renvoie-t-il
  *      le produit d'une AUTRE boutique ?
