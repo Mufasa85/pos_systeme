@@ -26,6 +26,22 @@ nul
 # Un modèle versionné (config/config.local.example.php) sert de référence.
 config/config.local.php
 
-# ── Fichiers générés ───────────────────────────────────────────────
+# ── Fichiers générés ────────────────────────────────────────────────
 # Bulletins de paie au format PDF (générés à la volée, données confidentielles)
 storage/payslips/
+
+# ── Imports de produits en cours ───────────────────────────────────
+# Les fichiers déposés pour l'import « par blocs » (storage/imports/) et
+# les états JSON qui les accompagnent (storage/import_state/) sont
+# des données d'exécution : jamais versionnées.
+storage/imports/
+storage/import_state/
+
+# ── Sauvegardes de réparation ──────────────────────────────────────
+# Les scripts de réparation (scripts/repair_*.php) écrivent une sauvegarde
+# SQL avant d'écrire en base : elle contient l'état AVANT correction et
+# sert au retour arrière. Données d'exploitation, jamais versionnées.
+/backups/
+backup_*.sql
+
+__pycache*

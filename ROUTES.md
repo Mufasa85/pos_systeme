@@ -1390,7 +1390,7 @@ Authorization: Bearer <token>
   },
   "context": {
     "permissions": { "caisse": true, "produits": true, "historique": true },
-    "receipt": { "paper_type": "80mm", "receipt_padding_80mm": { "h": 0, "v": 1 } }
+    "receipt": { "paper_type": "80mm", "receipt_padding_80mm": { "h": 0, "v": 1 }, "receipt_font_weight_80mm": 700 }
   }
 }
 ```
