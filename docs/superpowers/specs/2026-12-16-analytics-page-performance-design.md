@@ -1,13 +1,16 @@
 # Performance de la page `/analytics` — document de conception
 
-**Statut :** conception — en attente de validation
-**Date :** 2026-12-16
+**Statut :** conception validée — **implémentation livrée et vérifiée**
+**Date :** 2026-12-16 (conception) — 2026-12-17 (implémentation)
 **Périmètre :** page `/analytics` (POS multi-boutique) et page `/dashboard`
 **Projet :** `sys-pos` (`~/Documents/ArcaneCore/Projet/sys-pos/pos_systeme`), branche `a-rapport/fix`
 
 > Ce document est une **décision de conception**, pas un plan d'implémentation.
 > Il s'ouvre sur l'état mesuré, parce que le reste n'est crédible que si les
 > chiffres qui le fondent sont reproductibles.
+>
+> **La section 15 décrit ce qui a été réellement livré**, avec les chiffres
+> mesurés après refonte et la liste des tests qui le gardent.
 
 ---
 
@@ -41,8 +44,9 @@ catégories est filtré par boutique (un produit hors boutique affiche
 « Non catégorisé »). Le banc mesure cette seconde correction et prouve que
 le nouveau chemin la corrige.
 
-Six décisions restent ouvertes (section 13) ; quatre changent le comportement
-livré et doivent être tranchées avant d'écrire le code.
+Six décisions sont **validées et appliquées** (section 3) ; quatre changeaient
+le comportement livré et ont été arbitrées par l'utilisateur avant l'écriture
+du code.
 
 > ⚠️ **Sur la fiabilité des chiffres** : la machine de mesure était chargée
 > (Chrome, mysqld, un agent en parallèle) et le même banc a produit des
@@ -264,9 +268,9 @@ restaure le jeu.
 
 | Décision | Choix | Statut |
 |---|---|---|
-| Ne pas créer de table d'agrégats pour l'instant | Rollup écarté (D3) | À valider |
-| Ne pas modifier le schéma | Aucun `ALTER TABLE` | À valider |
-| Le gain doit être prouvé, pas supposé | Banc de mesure + test d'équivalence obligatoires | Validé (méthode) |
+| Ne pas créer de table d'agrégats pour l'instant | Rollup écarté (D3) | **Validé** |
+| Ne pas modifier le schéma | Aucun `ALTER TABLE` — les index nécessaires existent déjà | **Validé** |
+| Le gain doit être prouvé, pas supposé | Banc de mesure + test d'équivalence obligatoires | **Validé** (méthode) |
 
 ---
 
@@ -611,24 +615,27 @@ pourrait pas vérifier.
 
 ---
 
-## 13. Décisions à confirmer avant implémentation
+## 13. Décisions — validées le 2026-12-17
 
-| # | Question | Options | Recommandation | Décidable seul ? |
+**Toutes les décisions ci-dessous ont été validées par l'utilisateur et
+appliquées dans le code livré.** La colonne « Choix retenu » fait foi.
+
+| # | Question | Options | Choix retenu | Appliqué dans |
 |---|---|---|---|---|
-| **D1** | Périmètre des « Top 10 » et « Répartition par catégorie » | (a) tout l'historique, (b) borné à 12 mois | **(b) borné à 12 mois** — cohérent avec les graphes 12 mois déjà affichés ; le top lifetime n'a pas de sens pour uneltas de prix | **Non** — change l'affichage |
-| **D2** | La page doit-elle lire les archives ? | (a) non (aujourd'hui), (b) oui, en unionisant `ventes` + `ventes_archive` | **(b) oui** — sinon les chiffres mentent après archivage ; mais cela impose de lire `ventes_archive` qui n'a pas les mêmes colonnes (`nom_client` absent) | **Non** — change les chiffres |
-| **D3** | Table d'agrégats journaliers ? | (a) non pour l'instant, (b) oui | **(a) non** — les gains actuels (1 363 – 2 992 ms, dont 1 000 ms sur deux agrégats non bornés) sont déjà acceptables ; le rollup coûte 3,73 ms par vente et il faut gérer suppressions et avoirs | **Oui** |
-| **D4** | Nom de catégorie hors boutique | (a) corriger (afficher la vraie catégorie), (b) conserver « Non catégorisé » | **(a) corriger** — 0 produit concerné en production, mais 1 ligne de vente sur 122 référence un produit d'une autre boutique, et l'affichage faux est silencieux | **Oui** (aucun impact en production) |
-| **D5** | Source du stock | (a) `produits.stock` (aujourd'hui), (b) `SUM(product_batches.stock)` | **(b)** — c'est la source de vérité, c'est ce que fait déjà le dashboard ; 1 produit sur 50 075 diffère | **Non** — change un compteur |
-| **D6** | Libellé produit (hôtel) | (a) `p.nom` seul (aujourd'hui), (b) `COALESCE(p.nom, dv.libelle)` | **(b)** — le libellé figé est la référence de la facture | **Non** — change l'affichage |
-| **D7** | `/dashboard` dans le même lot ? | (a) oui, (b) non | **(a) oui** — même cause, même correctif, 200 – 286 ms → 0,9 – 1,2 ms | **Oui** |
+| **D1** | Périmètre des « Top 10 » et « Répartition par catégorie » | (a) tout l'historique, (b) borné à 12 mois | **(b) borné à 12 mois** — cohérent avec les graphes 12 mois déjà affichés ; le top lifetime n'a pas de sens pour des deltas de prix | `AnalyticsService::getRankings($shopId, $depuis)` + libellé visible sur les 4 panneaux |
+| **D2** | La page doit-elle lire les archives ? | (a) non (aujourd'hui), (b) oui, en unionisant `ventes` + `ventes_archive` | **(b) oui** — sinon les chiffres mentent après archivage. La forme retenue est l'**union dérivée** (la fusion de deux top-10 partiels est fausse : cf. section 15.3) | `AnalyticsService::unionVentes()` |
+| **D3** | Table d'agrégats journaliers ? | (a) non pour l'instant, (b) oui | **(a) non** — les gains actuels sont déjà acceptables ; le rollup coûte 3,73 ms par vente et il faut gérer suppressions et avoirs | rien (décision de ne pas faire) |
+| **D4** | Nom de catégorie hors boutique | (a) corriger (afficher la vraie catégorie), (b) conserver « Non catégorisé » | **(a) corriger** — 0 produit concerné en production, mais 1 ligne de vente sur 122 référence un produit d'une autre boutique, et l'affichage faux est silencieux | `LEFT JOIN categories c ON c.id = p.category_id` (sans filtre de boutique) |
+| **D5** | Source du stock | (a) `produits.stock` (aujourd'hui), (b) `SUM(product_batches.stock)` | **(b)** — c'est la source de vérité, c'est ce que fait déjà le dashboard ; 1 produit sur 50 075 diffère | `AnalyticsService::getStockAlerts()` — compteur et liste séparés |
+| **D6** | Libellé produit (hôtel) | (a) `p.nom` seul (aujourd'hui), (b) `COALESCE(p.nom, dv.libelle)` | **(b)** — le libellé figé est la référence de la facture. ⚠️ Le `GROUP BY` ne porte **pas** sur `dv.libelle` (il est figé ligne par ligne) : c'est `MAX(dv.libelle)` qui fournit un libellé déterministe | `COALESCE(MAX(NULLIF(d.libelle,'')), p.nom, …)` |
+| **D7** | `/dashboard` dans le même lot ? | (a) oui, (b) non | **(a) oui** — même cause, même correctif, 200 – 286 ms → 0,8 – 2,5 ms | `PageController::dashboard()` — requête agrégée 7 jours |
 
-**D1, D2, D5 et D6 changent le comportement livré.** D3, D4 et D7 peuvent être
-tranchés par défaut.
+**D1, D2, D5 et D6 changent le comportement livré.** D3, D4 et D7 ont pu
+être tranchés par défaut.
 
 ---
 
-## 14. Ce qui reste à mesurer avant de coder
+## 14. Ce qui reste à vérifier après livraison
 
 1. **Rejouer le banc sur une machine calme.** Les durées sont en fourchette
    (section 0) ; les invariants structurels, eux, sont acquis. Un passage
@@ -647,10 +654,146 @@ et A10) et par un test d'acceptation pour 3.
 
 ---
 
-*Mesures réalisées le 2026-12-16 sur MySQL 9.1.0, PHP 8.2.12, Windows 11.
+## 15. Implémentation livrée
+
+**Date :** 2026-12-17 — branche `a-rapport/fix`, base `pos_scratch_analytics`
+(Base jetable créée puis supprimée ; production vérifiée intacte.)
+
+### 15.1 Ce qui a été écrit
+
+| Fichier | Nature |
+|---|---|
+| `app/Services/AnalyticsService.php` | **nouveau** — 5 méthodes d'agrégat SQL |
+| `app/controllers/PageController.php` | `analytics()` et `dashboard()` réécrits |
+| `app/views/analytics.php` | format liste (au lieu de mapps indexées) + libellé de période |
+| `tests/Integration/AnalyticsServiceEquivalenceTest.php` | **nouveau** — 4 tests |
+| `tests/Integration/AnalyticsArchiveReadingTest.php` | **nouveau** — 6 tests (D2) |
+| `tests/Integration/AnalyticsPageRenderTest.php` | **nouveau** — rendu HTML réel |
+| `tests/Integration/DashboardChartWindowTest.php` | **nouveau** — 2 tests (graphique 7 j) |
+| `scripts/perf_bench_analytics.php` | réécrit : appelle le **vrai service** |
+| `scripts/perf_bench_archive_union.php` | **nouveau** — mesure des formes d'union (D2) |
+
+### 15.2 Le banc mesure maintenant le code livré
+
+⚠️ **Le banc précédent contenait sa propre copie du SQL du service.** Une
+copie diverge au premier refactoring, et le banc continue d'annoncer
+« 0 écart » alors qu'il ne teste plus rien. Il appelle désormais
+`App\Services\AnalyticsService` lui-même.
+
+**Résultat sur le jeu à l'échelle** (50 000 produits, 60 000 ventes,
+330 000 détails, 4 boutiques) :
+
+```
+A1 Sale::getAllSales(1)          :     267,0 ms | 15 000 lignes
+A2 Product::getAll(1)            :     146,1 ms | 12 500 lignes
+A7 N+1 detail->getBySaleId()     :  10 355,2 ms | 15 000 requêtes
+
+B1 AnalyticsService (5 méthodes)  :   2 001,3 ms
+C   écarts : 0
+    VERDICT : OK — les deux chemins donnent les mêmes chiffres.
+D1 graphique 7j : 0 écarts | requête agrégée 0,8 ms
+```
+
+**Résultat avec archives réelles** (24 000 ventes archivées, 132 000
+détails archivés — simulation d'un archivage réel : copie **puis
+suppression** des tables courantes) :
+
+```
+ventes            36 000     ventes_archive      24 000
+B1 AnalyticsService : 2 247,1 ms
+C   écarts : 0
+    VERDICT : OK — les deux chemins donnent les mêmes chiffres.
+```
+
+Le service est vérifié table par table : **9 000** ventes courantes +
+**6 000** archivées = **15 000** ventes, et **278 987 786,88** + **186 043
+380,48** = **465 031 167,36** Fc.
+
+### 15.3 Les trois pièges rencontrés pendant l'implémentation
+
+**Piège 1 — l'union « top 10 de chaque partie » est FAUSSE.**
+
+Un produit peut être 11ᵉ dans les ventes courantes **et** 11ᵉ dans les
+archives, tout en étant le meilleur produit global : son CA se cumule
+(99 + 100 = 199) et bat le premier de chaque partie (100 + 100). Fusionner
+deux top-10 partiels ne le trouve jamais.
+
+Mesuré : **6 produits sur 10** différents de la référence. La forme
+retenue est l'**union dérivée** — les lignes des deux tables sont réunies
+*avant* le `GROUP BY`, donc l'agrégat voit le total réel de chaque produit.
+Le test `AnalyticsArchiveReadingTest::testUnProduitAbsentDesDeuxTop10NAEstPasTrouve`
+garde cette propriété.
+
+**Piège 2 — `SELECT *` est impossible entre `ventes` et `ventes_archive`.**
+
+`ventes` a deux colonnes de plus : `sejour_id` et `brouillon_id`. Les
+colonnes sont donc listées explicitement, et la branche archive reçoit son
+propre préfixe (`va.`).
+
+**Piège 3 — PDO en mode natif refuse un marqueur réutilisé.**
+
+`App\Core\Database` force `ATTR_EMULATE_PREPARES = false` : un marqueur
+nommé ne peut pas apparaître deux fois dans une requête. Les deux
+branches de l'union ont donc des marqueurs distincts (`:shop_id` /
+`:a_shop_id`, `:depuis` / `:a_depuis`), et les colonnes de la branche
+archive portent le préfixe `va.`.
+
+### 15.4 Les décisions appliquées
+
+| Décision | Choix retenu | Où c'est visible |
+|---|---|---|
+| **D1** | Classements bornés à 12 mois | `AnalyticsService::getRankings($shopId, $depuis)` + libellé « 12 derniers mois » sur les 4 panneaux |
+| **D2** | **Lecture des archives** | `AnalyticsService::unionVentes()` — union dérivée `ventes` ∪ `ventes_archive` |
+| **D3** | `dv.libelle` prime sur `p.nom` | `COALESCE(MAX(NULLIF(d.libelle,'')), p.nom, …)` |
+| **D4** | Catégorie réelle du produit, sans filtre de boutique | `LEFT JOIN categories c ON c.id = p.category_id` |
+| **D5** | Compteur de stock depuis la source de vérité | `getStockAlerts()` — compteur et liste séparés |
+| **D6** | `dv.libelle` figé au moment de la facturation | idem D3 |
+| **D7** | `/dashboard` dans le même lot | `PageController::dashboard()` — requête agrégée 7 jours |
+
+### 15.5 Le dashboard
+
+Le graphique des 7 jours était alimenté par `getAllSales()` — **tout**
+l'historique chargé pour en garder 7 jours. Il est désormais alimenté par
+une requête agrégée : **0,8 – 2,5 ms** au lieu de 200 – 286 ms.
+
+⚠️ La requête a **deux variantes** (`shop_id = ?` scopée, ou sans filtre
+pour le super_admin) et **jamais** un `(? IS NULL OR shop_id = ?)` : ce
+prédicat composite empêche MySQL d'utiliser l'index sur `shop_id`.
+
+### 15.6 Aucun index ajouté
+
+Les index nécessaires existent déjà :
+
+| Index | Sert |
+|---|---|
+| `idx_ventes_shop_date_id (shop_id, date, id, vendeur_id)` | KPI, séries, dashboard |
+| `idx_ventes_date_id (date, id)` | super_admin (sans filtre boutique) |
+| `idx_vente_shop (shop_id)` | `ventes_archive` a son équivalent (`idx_archive_shop`) |
+
+L'index couvrant `(shop_id, date, total, client_id)` a été **mesuré** :
+37 ms → 9 ms sur le KPI seul, mais **il n'a pas été retenu** — le gain ne
+porte que sur une requête sur dix, et le plan du nouveau chemin est déjà
+en `Using index` sur les autres. Le banc le mesure à chaque exécution
+(section E).
+
+### 15.7 Les tests qui gardent la refonte
+
+| Test | Ce qu'il empêche |
+|---|---|
+| `AnalyticsServiceEquivalenceTest` (4) | le service diverge de l'ancien chemin |
+| `AnalyticsArchiveReadingTest` (6) | la page cesse de lire les archives |
+| `AnalyticsPageRenderTest` (1) | la vue lit une variable qui n'existe plus |
+| `DashboardChartWindowTest` (2) | le graphique 7 jours diverge |
+
+**Suite complète : 688 tests, 3 417 assertions, 0 échec.**
+
+---
+
+*Mesures réalisées le 2026-12-16 (conception) et 2026-12-17
+(implémentation) sur MySQL 9.1.0, PHP 8.2.12, Windows 11.
 Base jetable `pos_scratch_analytics` créée puis supprimée après mesure ;
-base de production vérifiée intacte (76 ventes, 125 détails, 50 075 produits,
-aucun index ni colonne ajoutés).*
+base de production vérifiée intacte (76 ventes, 125 détails, 50 075
+produits, 0 archive, aucun index ni colonne ajoutés).*
 
 *Le banc `scripts/perf_bench_analytics.php` et son script de génération
 `scripts/build_scratch_db_analytics.php` sont livrés avec ce document : ils
