@@ -514,8 +514,37 @@ class Report
     //
     // Les extras hôtel (`invoice_type = 'EX'`) sont EXCLUS : ils sont déjà
     // inclus dans le total des factures hôtel (cf. règle de non-double-compte).
+    //
+    // ⚠️ PERFORMANCE (2026-12-14) — l'A-rapport ne liste QUE les articles
+    // QUI ONT BOUGÉ sur la période.
+    //
+    // Avant, la requête partait de `produits` (jointure externe) et
+    // renvoyait donc TOUT le catalogue : 50 075 lignes pour 26 articles
+    // vendus. Chaque ligne sans mouvement partait en RAM, en JSON
+    // (15 Mo de réponse API) et dans le classeur Excel (450 000 cellules,
+    // 58 s d'export, et un dépassement de mémoire au-delà de 70 000 lignes).
+    //
+    // Le filtre est porté par l'agrégat lui-même (`HAVING`), donc il ne
+    // change AUCUN total : les articles écartés contribuaient 0 à la
+    // quantité vendue, à la quantité retournée et au montant collecté.
+    // Seule la valeur « nombre d'articles » du rapport change — et c'est
+    // exactement ce que le document annonce (« DETAIL DES ARTICLES »).
+    //
+    // ⚠️ Le filtre porte sur « un mouvement » (vendu OU retourné), pas sur
+    // le solde net : un article vendu puis intégralement retourné reste
+    // listé (vendu 5 / retourné 5), sinon le rapport perdrait l'information
+    // la plus importante sur ces articles.
     public function getArticlesReport($shopId, $startDate, $endDate)
     {
+        // ── Produits : agrégat PRÉ-CALCULÉ sur la période ─────────────
+        //
+        // L'agrégat est calculé une seule fois sur les lignes de la
+        // période, puis joint au catalogue : MySQL ne matérialise plus
+        // un GROUP BY sur 50 000 produits × toutes leurs lignes de vente.
+        //
+        // L'INNER JOIN est ce qui porte la restriction : un article sans
+        // mouvement n'a pas de ligne dans l'agrégat, donc pas de ligne
+        // dans le résultat.
         $sqlProduits = 'SELECT
                     p.id,
                     p.code_barres as article_code,
@@ -527,26 +556,27 @@ class Report
                     t.etiquette as tax_etiquette,
                     c.id as category_id,
                     c.category as category_name,
-                    COALESCE(SUM(CASE WHEN v.date BETWEEN ? AND ?
-                                        AND (? IS NULL OR v.shop_id = ?)
-                                        AND dv.quantite > 0
-                                  THEN dv.quantite ELSE 0 END), 0) as quantite_vendue,
-                    COALESCE(SUM(CASE WHEN v.date BETWEEN ? AND ?
-                                        AND (? IS NULL OR v.shop_id = ?)
-                                        AND dv.quantite < 0
-                                  THEN ABS(dv.quantite) ELSE 0 END), 0) as quantite_retournee,
-                    COALESCE(SUM(CASE WHEN v.date BETWEEN ? AND ?
-                                        AND (? IS NULL OR v.shop_id = ?)
-                                        AND dv.quantite > 0
-                                  THEN (dv.quantite * dv.prix) ELSE 0 END), 0) as montant_collecte
-                FROM produits p
+                    a.quantite_vendue,
+                    a.quantite_retournee,
+                    a.montant_collecte
+                FROM (
+                    SELECT
+                        dv.produit_id,
+                        SUM(CASE WHEN dv.quantite > 0 THEN dv.quantite ELSE 0 END) as quantite_vendue,
+                        SUM(CASE WHEN dv.quantite < 0 THEN ABS(dv.quantite) ELSE 0 END) as quantite_retournee,
+                        SUM(CASE WHEN dv.quantite > 0 THEN (dv.quantite * dv.prix) ELSE 0 END) as montant_collecte
+                    FROM details_vente dv
+                    INNER JOIN ventes v ON dv.vente_id = v.id
+                    WHERE v.date BETWEEN ? AND ?
+                      AND (? IS NULL OR v.shop_id = ?)
+                    GROUP BY dv.produit_id
+                    HAVING SUM(CASE WHEN dv.quantite > 0 THEN dv.quantite ELSE 0 END) <> 0
+                        OR SUM(CASE WHEN dv.quantite < 0 THEN ABS(dv.quantite) ELSE 0 END) <> 0
+                ) a
+                INNER JOIN produits p ON p.id = a.produit_id
                 LEFT JOIN categories c ON p.category_id = c.id
                 LEFT JOIN taxes t ON p.taxe_id = t.id
-                LEFT JOIN details_vente dv ON dv.produit_id = p.id
-                LEFT JOIN ventes v ON dv.vente_id = v.id
-                WHERE (? IS NULL OR p.shop_id = ?)
-                GROUP BY p.id, p.code_barres, p.nom, p.prix, p.stock,
-                         t.taux, t.groupe_taxe, t.etiquette, c.id, c.category';
+                WHERE (? IS NULL OR p.shop_id = ?)';
 
         // Nuitées d'hôtel : agrégées par chambre, présentées comme des
         // « articles » de la catégorie Hôtel.
@@ -616,9 +646,11 @@ class Report
                          ' . $this->groupeSql('dv', 'tax_etiquette', 't.etiquette', '"B"');
 
         $sql = $sqlProduits . ' ORDER BY c.category, p.nom';
+
+        // ⚠️ L'ordre des placeholders suit l'ordre d'apparition dans le SQL :
+        //   1. l'agrégat (période + boutique), 2. le filtre boutique.
+        // Avant, la jointure externe exigeait trois fois (période, boutique).
         $params = [
-            $startDate, $endDate, $shopId, $shopId,
-            $startDate, $endDate, $shopId, $shopId,
             $startDate, $endDate, $shopId, $shopId,
             $shopId, $shopId,
         ];

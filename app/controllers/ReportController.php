@@ -240,6 +240,13 @@ class ReportController extends Controller
             $this->status(400)->json(['success' => false, 'message' => 'Veuillez sélectionner une boutique pour générer un A-rapport.']);
             return;
         }
+
+        // L'A-rapport agrège le détail des articles de la période : sur un
+        // gros catalogue la lecture peut dépasser `max_execution_time`
+        // (120 s dans php.ini). On désactive la limite, comme c'est déjà fait
+        // pour les autres rapports de ce contrôleur.
+        @set_time_limit(0);
+
         try {
             $report = $this->reportService->generateAReport($shopId);
             $this->json(['success' => true, 'data' => $report,
@@ -685,6 +692,13 @@ class ReportController extends Controller
             ]);
             return;
         }
+
+        // L'export Excel assemble un classeur (une cellule par article et
+        // par colonne) : sur un gros catalogue la génération peut
+        // dépasser `max_execution_time` (120 s dans php.ini). On désactive
+        // la limite, comme c'est déjà fait pour les exports DGI de ce
+        // contrôleur.
+        @set_time_limit(0);
 
         $payload = $this->reportService->buildLastAReportPayload($shopId);
         if ($payload === null) {
