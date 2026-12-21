@@ -165,6 +165,9 @@
           <div class="analytics-card chart-card">
             <div class="card-header">
               <h3>Répartition par catégorie</h3>
+              <?php if (!empty($classementsPeriode)): ?>
+                <span class="card-subtitle"><?= htmlspecialchars($classementsPeriode) ?></span>
+              <?php endif; ?>
             </div>
             <div class="card-body chart-body doughnut-body">
               <canvas id="category-chart"></canvas>
@@ -185,6 +188,9 @@
           <div class="analytics-card chart-card wide">
             <div class="card-header">
               <h3>Top 10 vendeurs</h3>
+              <?php if (!empty($classementsPeriode)): ?>
+                <span class="card-subtitle"><?= htmlspecialchars($classementsPeriode) ?></span>
+              <?php endif; ?>
             </div>
             <div class="card-body chart-body">
               <canvas id="sellers-chart"></canvas>
@@ -196,6 +202,9 @@
           <div class="analytics-card table-card">
             <div class="card-header">
               <h3>Top 10 produits</h3>
+              <?php if (!empty($classementsPeriode)): ?>
+                <span class="card-subtitle"><?= htmlspecialchars($classementsPeriode) ?></span>
+              <?php endif; ?>
             </div>
             <div class="card-body">
               <div class="table-container">
@@ -211,7 +220,7 @@
                   <tbody>
                     <?php if (!empty($topProducts)): ?>
                       <?php $rank = 1;
-                        foreach ($topProducts as $pid => $p): ?>
+                        foreach ($topProducts as $p): ?>
                         <tr>
                           <td class="rank"><?= $rank ?></td>
                           <td><?= htmlspecialchars($p['name']) ?></td>
@@ -233,6 +242,9 @@
           <div class="analytics-card table-card">
             <div class="card-header">
               <h3>Top 10 clients</h3>
+              <?php if (!empty($classementsPeriode)): ?>
+                <span class="card-subtitle"><?= htmlspecialchars($classementsPeriode) ?></span>
+              <?php endif; ?>
             </div>
             <div class="card-body">
               <div class="table-container">
@@ -247,10 +259,10 @@
                   <tbody>
                     <?php if (!empty($topClients)): ?>
                       <?php $rank = 1;
-                        foreach ($topClients as $cid => $amount): ?>
+                        foreach ($topClients as $i => $amount): ?>
                         <tr>
                           <td class="rank"><?= $rank ?></td>
-                          <td><?= htmlspecialchars($topClientsNames[$cid] ?? 'Client #' . $cid) ?></td>
+                          <td><?= htmlspecialchars($topClientsNames[$i] ?? 'Client #' . ($i + 1)) ?></td>
                           <td class="text-right"><strong><?= number_format($amount, 2) ?> Fc</strong></td>
                         </tr>
                         <?php $rank++; endforeach; ?>
@@ -302,10 +314,10 @@
               </div>
               <div class="insight-item">
                 <span class="insight-label">Stock critique</span>
-                <span class="insight-value text-warning"><?= count($stockAlerts ?? []) ?></span>
+                <span class="insight-value text-warning"><?= $stockAlertsTotal ?? 0 ?></span>
               </div>
               <?php if (!empty($stockAlerts)): ?>
-                <?php foreach (array_slice($stockAlerts, 0, 5, true) as $sf): ?>
+                <?php foreach ($stockAlerts as $sf): ?>
                   <div class="alert-item mini <?= $sf['stock'] == 0 ? 'critical' : '' ?>">
                     <span><?= htmlspecialchars($sf['nom']) ?></span>
                     <span><strong><?= $sf['stock'] ?></strong> / <?= $sf['stock_minimum'] ?></span>
@@ -423,6 +435,7 @@
                   .kpi-sub { font-size: 10px; color: #64748b; }
                   .card-header { padding: 9px 10px; border-bottom: 1px solid #dbe3ea; }
                   .card-header h3 { margin: 0; font-size: 13px; }
+                  .card-subtitle { display: block; font-size: 10px; color: #64748b; }
                   .card-body { padding: 10px; }
                   .chart-body, .doughnut-body { height: auto !important; }
                   .analytics-charts-row, .analytics-tables-row { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 12px; }
@@ -456,6 +469,14 @@
         .analytics-card { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
         .analytics-card .card-header { padding: 1rem 1.25rem; border-bottom: 1px solid var(--border); }
         .analytics-card .card-header h3 { font-size: 1rem; font-weight: 600; }
+        /* Libellé de la période bornée des classements (décision D1). */
+        .analytics-card .card-subtitle {
+          display: block;
+          margin-top: 0.125rem;
+          font-size: 0.75rem;
+          font-weight: 400;
+          color: var(--muted);
+        }
         .analytics-card .card-body { padding: 1.25rem; }
         .analytics-card.kpi { display: flex; align-items: center; gap: 0.875rem; padding: 1rem 1.25rem; }
         .kpi-icon { width: 44px; height: 44px; border-radius: var(--radius); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
