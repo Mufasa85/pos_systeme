@@ -2073,6 +2073,11 @@
           var calc = computeProductTTC(p);
           articles.push({
             name: (x.description ? (x.description + ' — ') : '') + (p.nom || 'Produit'),
+            // Code-barres du produit : il vient de `previewData.extras`
+            // (jointure produits.code_barres ajoutée dans
+            // HotelFactureController::buildPreviewData). `null` = la ligne
+            // ne porte pas de produit → chaîne vide, comme côté caisse.
+            code_barres: p.code_barres || '',
             quantity: calc.quantite,
             price: calc.price_unitaire,
             // BUG FIX 2026-10-20 (round 2) : on envoie le VRAI tax_rate du
@@ -2404,18 +2409,17 @@
     return { ha: haData, va: vaData, ts: finalTs };
   }
 
-  // Catégories DGI (A=exonéré, B=16, C=5, F=16 marché public ext, ...).
-  // On n'affiche QUE celles qui ont une valeur non nulle.
-  var HOTEL_TAX_CATEGORIES = [
-    { key: 'haa', label: 'A', tax: 0, description: 'EXONERE ET HORS CHAMP', ts: 'tsa' },
-    { key: 'hab', label: 'B', tax: 16, description: 'Taxable', ts: 'tsb' },
-    { key: 'hac', label: 'C', tax: 5, description: 'Taxable', ts: 'tsc' },
-    { key: 'had', label: 'D', tax: 0, description: 'Regimes derogatoires TVA', ts: 'tsd' },
-    { key: 'hae', label: 'E', tax: 0, description: 'Exportation et operation assimilees', ts: 'tse' },
-    { key: 'haf', label: 'F', tax: 16, description: 'TVA marche public a financement exterieur', ts: 'tsf' },
-    { key: 'hag', label: 'G', tax: 5, description: 'TVA marche public a financement exterieur', ts: 'tsg' },
-    { key: 'hap', label: 'P', tax: 1, description: 'TVA marche public a financement exterieur', ts: 'tsp' },
-  ];
+  // Nomenclature FACNO v2.0 (A..S) : injectée par le serveur
+  // (`app/views/partials/tax-groups.php` → `window.TAX_GROUPS`), lue via
+  // `window.OsatTaxGroups`.
+  //
+  // ⚠️ L'ancienne liste ci-dessous était PARTIELLE (8 groupes sur 19) : une
+  // nuitée ou un extra facturé en Q, R ou S n'apparaissait dans aucune
+  // ventilation, sans erreur visible. On n'affiche QUE les groupes dont une
+  // valeur est non nulle, donc la liste complète ne coûte rien à l'écran.
+  function hotelTaxCategories() {
+    return window.OsatTaxGroups ? window.OsatTaxGroups.all() : [];
+  }
 
   function buildHotelReceiptTaxBreakdown(dgiData) {
     if (!dgiData) return '';
@@ -2423,28 +2427,28 @@
     var ha = parsed.ha, va = parsed.va, ts = parsed.ts;
     var html = '';
     var totalTva = 0;
-    HOTEL_TAX_CATEGORIES.forEach(function (cat) {
+    hotelTaxCategories().forEach(function (cat) {
       var ht = parseFloat(ha[cat.key]) || 0;
-      // la TVA s'appelle vaa/vab/vac/... — on récupère la lettre de fin
-      var vaKey = 'va' + cat.key.slice(-1);
-      var vat = parseFloat(va[vaKey]) || 0;
+      var vat = parseFloat(va[cat.vaKey]) || 0;
       var tsValue = parseFloat(ts[cat.ts]) || 0;
       if (Math.abs(ht) > 0 || Math.abs(vat) > 0 || Math.abs(tsValue) > 0) {
         var htLabel = cat.tax === 0 ? 'TOTAL' : 'HT';
-        var rateTxt = cat.tax === 0 ? '' : (' ' + cat.tax + ' %');
+        // ⚠️ PAS de taux ajouté ici : le libellé officiel le porte déjà
+        // (« Taxable 16% », « … (5%) »). L'ajouter une 2e fois imprimait
+        // « Taxable 16% 16 % ».
         html += '<div class="receipt-total-row" style="font-size:11px; color:#333; padding-left:10px;">'
-          + '<span>' + htLabel + '[' + cat.label + '] ' + cat.description + rateTxt + ' :</span>'
+          + '<span>' + htLabel + '[' + cat.label + '] ' + cat.description + ' :</span>'
           + '<span>' + ht.toFixed(2) + ' Fc</span>'
           + '</div>';
         if (Math.abs(tsValue) > 0) {
           html += '<div class="receipt-total-row" style="font-size:11px; color:#666; padding-left:10px;">'
-            + '<span>TS[' + cat.label + '] ' + cat.description + rateTxt + ' :</span>'
+            + '<span>TS[' + cat.label + '] ' + cat.description + ' :</span>'
             + '<span>' + tsValue.toFixed(2) + ' Fc</span>'
             + '</div>';
         }
         if (Math.abs(vat) > 0) {
           html += '<div class="receipt-total-row" style="font-size:11px; color:#666; padding-left:10px;">'
-            + '<span>TVA[' + cat.label + '] ' + cat.description + rateTxt + ' :</span>'
+            + '<span>TVA[' + cat.label + '] ' + cat.description + ' :</span>'
             + '<span>' + vat.toFixed(2) + ' Fc</span>'
             + '</div>';
           totalTva += vat;

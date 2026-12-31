@@ -1661,55 +1661,53 @@ class BillPayment {
             console.warn('Error parsing ht_tva_group:', e);
         }
 
-        // Display each category (a=standard, b, c, d, e, f=reduced, g, h, i, j, k, l, m, n, o, p)
-        const TAX_CATEGORIES = [
-            { key: 'haa', label: 'A', tax: 0, description: 'EXONERE ET HORS CHAMP' },
-            { key: 'hab', label: 'B', tax: 16, description: 'Taxable' },
-            { key: 'hac', label: 'C', tax: 5, description: 'Taxable' },
-            { key: 'had', label: 'D', tax: 0, description: 'Régimes dérogatoires TVA' },
-            { key: 'hae', label: 'E', tax: 0, description: 'Exportation et opération assimilées' },
-            { key: 'haf', label: 'F', tax: 16, description: 'TVA marché public à financement exterieur ' },
-            { key: 'hag', label: 'G', tax: 5, description: 'TVA marché public à financement exterieur ' },
-            { key: 'hah', label: 'H', tax: 0, description: 'consignation/déconsignation emballage' },
-            { key: 'hai', label: 'I', tax: 0, description: 'Garantie et caution' },
-            { key: 'haj', label: 'J', tax: 0, description: 'Débours' },
-            { key: 'hak', label: 'K', tax: 0, description: 'Opérations réalisées par les non-assujettis' },
-            { key: 'hal', label: 'L', tax: 0, description: 'Prélèvements sur les ventes' },
-            { key: 'ham', label: 'M', tax: 0, description: 'Ventes réglemntées TVA spécifique' },
-            { key: 'han', label: 'N', tax: 0, description: 'TVA spécifique' },
-            { key: 'hao', label: 'O', tax: 1, description: 'Taxable' },
-            { key: 'hap', label: 'P', tax: 1, description: 'TVA marché public à financement extérieur' }
-        ];
+        // Nomenclature FACNO v2.0 (A..S) : injectée par le serveur
+        // (`app/views/partials/tax-groups.php` → `window.TAX_GROUPS`), lue via
+        // `window.OsatTaxGroups`. La liste ne vit plus en dur ici.
+        const TAX_CATEGORIES = window.OsatTaxGroups ? window.OsatTaxGroups.all() : [];
 
         TAX_CATEGORIES.forEach(cat => {
             // Appliquer le signe de négation (sign = -1 quand le type EST FA ou EA)
             const ht = (parseFloat(haData[cat.key]) || 0);
-            const va = (parseFloat(vaData['va' + cat.key.slice(-1)]) || 0);
+            const va = (parseFloat(vaData[cat.vaKey]) || 0);
 
             if (Math.abs(ht) > 0 || Math.abs(va) > 0) {
+                // ⚠️ PAS de taux ajouté ici : le libellé officiel le porte déjà
+                // (« Taxable 16% », « … (5%) »). L'ajouter une 2e fois imprimait
+                // « Taxable 16% 16 % ».
                 html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 10px;">
-                    <span>HT[${cat.label}] ${cat.description} ${cat.tax} % :</span>
+                    <span>HT[${cat.label}] ${cat.description} :</span>
                     <span>${ht.toFixed(2)} Fc</span>
                 </div>`;
                 if (Math.abs(va) > 0) {
                     html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 10px; color: #666;">
-                        <span>TVA[${cat.label}] ${cat.description} ${cat.tax} % :</span>
+                        <span>TVA[${cat.label}] ${cat.description} :</span>
                         <span>${va.toFixed(2)} Fc</span>
                     </div>`;
                 }
             }
         });
 
-        // Only show exonerated items when tax_etiquette is "A" (haa)
+        // Depuis la FACNO v2.0, « exonéré » (A) et « hors champ » (S) sont
+        // DEUX groupes distincts. Les recharges sont facturées en B (décision
+        // 2026-12-21), donc ce bloc ne s'affiche en pratique jamais : on le
+        // garde aligné sur celui de la caisse.
         if (dgiResponse) {
-            const exoneratedItems = this.months.filter(item => item.tax_etiquette === 'A' || item.tax_etiquette === 'haa');
-            const exoneratedTotal = exoneratedItems.reduce((sum, item) => sum + (item.prix * item.quantite), 0) * rechargeTaxSign;
-            if (exoneratedItems.length > 0 && Math.abs(exoneratedTotal) > 0) {
-                html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 5px; color: #888;">
-                    <span>EXONERE ET HORS CHAMP:</span>
-                    <span>${exoneratedTotal.toFixed(2)} Fc</span>
-                </div>`;
-            }
+            [['A', 'EXONERE:'], ['S', 'HORS CHAMP:']].forEach(([code, libelle]) => {
+                const items = window.OsatTaxGroups
+                    ? window.OsatTaxGroups.itemsOfGroup(this.months, code)
+                    : [];
+                if (items.length === 0) {
+                    return;
+                }
+                const total = items.reduce((sum, item) => sum + (item.prix * item.quantite), 0) * rechargeTaxSign;
+                if (Math.abs(total) > 0) {
+                    html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 5px; color: #888;">
+                        <span>${libelle}</span>
+                        <span>${total.toFixed(2)} Fc</span>
+                    </div>`;
+                }
+            });
         }
 
         return html;
