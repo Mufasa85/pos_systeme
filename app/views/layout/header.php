@@ -192,6 +192,11 @@
        Doit être chargé AVANT app.js / recharges.js / paper-type.js, qui
        lisent `window.OsatBranding`. -->
   <script src="/assets/js/osat-branding.js?v=999"></script>
+  <!-- Nomenclature FACNO des groupes de taxation (A..S) : source unique
+       `App\Core\TaxGroups` → `window.TAX_GROUPS` → `window.OsatTaxGroups`.
+       Doit précéder app.js / recharges.js / hotel-facturation.js, qui la
+       lisent pour ventiler le HT / la TVA / la TS des factures. -->
+  <?php include_once dirname(__DIR__) . '/partials/tax-groups.php'; ?>
   <!-- PWA -->
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#1a1e64">

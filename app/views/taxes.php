@@ -39,7 +39,13 @@
       <tbody id="taxes-table-body">
         <?php if (!empty($taxes)): ?>
           <?php foreach ($taxes as $t): ?>
-            <?php $isSystem = ((int)$t['id'] <= 16); ?>
+            <?php
+              // Une taxe est OFFICIELLE si son ÉTIQUETTE appartient à la
+              // nomenclature DGI (A..S), pas si son id est <= 16 : les id ne
+              // sont pas stables d'une base à l'autre, la lettre l'est. Avant
+              // la FACNO v2.0, ce test laissait Q, R et S modifiables.
+              $isSystem = \App\Core\TaxGroups::isOfficial($t['etiquette'] ?? null);
+            ?>
             <tr class="tax-row" data-groupe="<?= htmlspecialchars($t['groupe_taxe']) ?>" data-etiquette="<?= htmlspecialchars($t['etiquette']) ?>" style="border-bottom: 1px solid var(--border); transition: background-color 0.2s;">
               <td style="padding: 1rem 0.75rem;">
                 <code style="font-family: 'JetBrains Mono', monospace; font-weight: 600; padding: 2px 6px; background: var(--background); border-radius: 4px; font-size: 0.85rem;">
@@ -55,7 +61,7 @@
               </td>
               <td style="padding: 1rem 0.75rem;">
                 <?php if ($isSystem): ?>
-                  <span class="badge" style="background-color: var(--border); color: var(--text); padding: 4px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: 500;">Système</span>
+                  <span class="badge" style="background-color: var(--border); color: var(--text); padding: 4px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: 500;">Officiel DGI</span>
                 <?php else: ?>
                   <span class="badge" style="background-color: rgba(16, 185, 129, 0.15); color: #10B981; padding: 4px 8px; border-radius: 9999px; font-size: 0.75rem; font-weight: 500;">Personnalisée</span>
                 <?php endif; ?>
@@ -117,6 +123,11 @@
       <div style="margin-bottom: 1.25rem;">
         <label style="display: block; margin-bottom: 0.5rem; font-weight: 500; font-size: 0.9rem;">Étiquette / Libellé <span style="color: red;">*</span></label>
         <input type="text" id="tax-etiquette" name="etiquette" required placeholder="Ex: TVA Standard, TVA Marchés Publics" style="width: 100%; padding: 0.625rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--background); color: var(--text);">
+        <span style="font-size: 0.75rem; color: var(--muted); margin-top: 0.25rem; display: block;">
+          Les lettres <strong>A à S</strong> sont réservées à la nomenclature DGI et
+          <strong>T à Z</strong> à ses évolutions futures : utilisez une autre étiquette
+          (ex. <code>CUST1</code>) pour une taxe personnalisée.
+        </span>
       </div>
 
       <div style="margin-bottom: 1.25rem;">
@@ -184,13 +195,21 @@
       `;
       idField.value = tax.id;
       groupeField.value = tax.groupe_taxe;
-      
-      // Empêcher l'édition du code groupe et du taux pour les taxes système (ID <= 16)
-      if (parseInt(tax.id) <= 16) {
+
+      // Le serveur refuse toute modification d'un groupe officiel (A..S) :
+      // le modal n'est donc ouvert que pour une taxe personnalisée, et tous
+      // les champs restent éditables. On garde ce garde-fou d'affichage au
+      // cas où la vue serait appelée directement.
+      const estOfficielle = window.OsatTaxGroups
+        ? window.OsatTaxGroups.byCode(tax.etiquette) !== null
+        : false;
+      if (estOfficielle) {
         groupeField.readOnly = true;
+        etiquetteField.readOnly = true;
         tauxField.readOnly = true;
       } else {
         groupeField.readOnly = false;
+        etiquetteField.readOnly = false;
         tauxField.readOnly = false;
       }
       etiquetteField.value = tax.etiquette;
@@ -208,6 +227,7 @@
       groupeField.value = '';
       groupeField.readOnly = false;
       etiquetteField.value = '';
+      etiquetteField.readOnly = false;
       tauxField.value = '';
       tauxField.readOnly = false;
       descriptionField.value = '';

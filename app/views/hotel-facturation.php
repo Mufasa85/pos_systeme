@@ -1,4 +1,5 @@
 <?php
+
 /**
  * Page Hôtel > Facturation.
  *
@@ -235,4 +236,4 @@ $page = 'hotel-facturation';
 <!-- Le contenu est injecté via JS dans #preview-content et #receipt-content. -->
 <!-- ================================================================== -->
 
-<script src="/assets/js/hotel-facturation.js?v=13"></script>
+<script src="/assets/js/hotel-facturation.js?v=13999"></script>

@@ -248,6 +248,11 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
 <!-- QR Code Styling (librairie) -->
 <script src="https://cdn.jsdelivr.net/npm/qr-code-styling@1.6.0-rc.1/lib/qr-code-styling.js"></script>
 
+<!-- Nomenclature FACNO des groupes de taxation (A..S) : source unique
+     `App\Core\TaxGroups` → `window.TAX_GROUPS` → `window.OsatTaxGroups`.
+     Doit précéder le script ci-dessous, qui lit `window.OsatTaxGroups`. -->
+<?php include_once __DIR__ . '/partials/tax-groups.php'; ?>
+
 <!-- Script DGI : recupere la facture enregistree depuis l'API DGI et construit la proforma -->
 <script>
     (function() {
@@ -390,119 +395,25 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
             return m[c] || c || 'Paiement';
         }
 
-        var TAX_CATS = [{
-                key: 'haa',
-                label: 'A',
-                tax: 0,
-                desc: 'EXONERE ET HORS CHAMP',
-                ts: 'tsa'
-            },
-            {
-                key: 'hab',
-                label: 'B',
-                tax: 16,
-                desc: 'Taxable',
-                ts: 'tsb'
-            },
-            {
-                key: 'hac',
-                label: 'C',
-                tax: 5,
-                desc: 'Taxable',
-                ts: 'tsc'
-            },
-            {
-                key: 'had',
-                label: 'D',
-                tax: 0,
-                desc: 'Régimes dérogatoires TVA',
-                ts: 'tsd'
-            },
-            {
-                key: 'hae',
-                label: 'E',
-                tax: 0,
-                desc: 'Exportation et opération assimilée',
-                ts: 'tse'
-            },
-            {
-                key: 'haf',
-                label: 'F',
-                tax: 16,
-                desc: 'TVA marché public à financement ext.',
-                ts: 'tsf'
-            },
-            {
-                key: 'hag',
-                label: 'G',
-                tax: 5,
-                desc: 'TVA marché public à financement ext.',
-                ts: 'tsg'
-            },
-            {
-                key: 'hah',
-                label: 'H',
-                tax: 0,
-                desc: 'Consignation/déconsignation emballage',
-                ts: 'tsh'
-            },
-            {
-                key: 'hai',
-                label: 'I',
-                tax: 0,
-                desc: 'Garantie et caution',
-                ts: 'tsi'
-            },
-            {
-                key: 'haj',
-                label: 'J',
-                tax: 0,
-                desc: 'Débours',
-                ts: 'tsj'
-            },
-            {
-                key: 'hak',
-                label: 'K',
-                tax: 0,
-                desc: 'Opérations par les non-assujettis',
-                ts: 'tsk'
-            },
-            {
-                key: 'hal',
-                label: 'L',
-                tax: 0,
-                desc: 'Prélèvements sur les ventes',
-                ts: 'tsl'
-            },
-            {
-                key: 'ham',
-                label: 'M',
-                tax: 0,
-                desc: 'Ventes réglementées TVA spécifique',
-                ts: 'tsm'
-            },
-            {
-                key: 'han',
-                label: 'N',
-                tax: 0,
-                desc: 'TVA spécifique',
-                ts: 'tsn'
-            },
-            {
-                key: 'hao',
-                label: 'O',
-                tax: 1,
-                desc: 'Taxable',
-                ts: 'tso'
-            },
-            {
-                key: 'hap',
-                label: 'P',
-                tax: 1,
-                desc: 'TVA marché public à financement ext.',
-                ts: 'tsp'
-            }
-        ];
+        // Nomenclature FACNO v2.0 (A..S) : injectée par le serveur
+        // (`app/views/partials/tax-groups.php` → `window.TAX_GROUPS`), lue via
+        // `window.OsatTaxGroups`. La liste ne vit plus en dur ici.
+        //
+        // `desc` est l'ancien nom du champ `description` : on le conserve pour
+        // ne pas réécrire les boucles de rendu ci-dessous.
+        function taxCats() {
+            if (!window.OsatTaxGroups) return [];
+            return window.OsatTaxGroups.all().map(function (cat) {
+                return {
+                    key: cat.key,
+                    label: cat.label,
+                    tax: cat.tax,
+                    desc: cat.description,
+                    ts: cat.ts,
+                    vaKey: cat.vaKey
+                };
+            });
+        }
 
         function parseHtTva(raw, tsRaw) {
             var ha = {},
@@ -538,25 +449,28 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
         function taxBreakdownHtml(raw, tsRaw) {
             var x = parseHtTva(raw, tsRaw);
             var h = '';
-            for (var i = 0; i < TAX_CATS.length; i++) {
-                var cat = TAX_CATS[i];
+            var cats = taxCats();
+            for (var i = 0; i < cats.length; i++) {
+                var cat = cats[i];
                 var ht = parseFloat(x.ha[cat.key]) || 0;
-                var vat = parseFloat(x.va['va' + cat.key.slice(-1)]) || 0;
+                var vat = parseFloat(x.va[cat.vaKey]) || 0;
                 var tsValue = parseFloat(x.ts[cat.ts]) || 0;
                 if (Math.abs(ht) > 0 || Math.abs(vat) > 0 || Math.abs(tsValue) > 0) {
                     var htLabel = cat.tax === 0 ? 'TOTAL' : 'HT';
-                    var taxRateText = cat.tax === 0 ? '' : (' ' + cat.tax + '%');
+                    // ⚠️ PAS de taux ajouté ici : le libellé officiel le porte
+                    // déjà (« Taxable 16% », « … (5%) »). L'ajouter une 2e fois
+                    // imprimait « Taxable 16% 16% ».
                     h += '<div class="receipt-total-row" style="font-size:11px; padding-left:10px;">' +
-                        '<span>' + htLabel + '[' + cat.label + '] ' + cat.desc + taxRateText + ' :</span>' +
+                        '<span>' + htLabel + '[' + cat.label + '] ' + cat.desc + ' :</span>' +
                         '<span>' + ht.toFixed(2) + ' Fc</span></div>';
                     if (Math.abs(tsValue) > 0) {
                         h += '<div class="receipt-total-row" style="font-size:11px; padding-left:10px; color:#666;">' +
-                            '<span>TS[' + cat.label + '] ' + cat.desc + taxRateText + ' :</span>' +
+                            '<span>TS[' + cat.label + '] ' + cat.desc + ' :</span>' +
                             '<span>' + tsValue.toFixed(2) + ' Fc</span></div>';
                     }
                     if (Math.abs(vat) > 0) {
                         h += '<div class="receipt-total-row" style="font-size:11px; padding-left:10px; color:#666;">' +
-                            '<span>TVA[' + cat.label + '] ' + cat.desc + taxRateText + ' :</span>' +
+                            '<span>TVA[' + cat.label + '] ' + cat.desc + ' :</span>' +
                             '<span>' + vat.toFixed(2) + ' Fc</span></div>';
                     }
                 }
@@ -565,12 +479,7 @@ $tauxAffiche   = (bool)($tauxChange['show_on_invoice'] ?? true);
         }
 
         function getTaxRateFromGroup(group) {
-            if (!group) return 0;
-            var g = String(group).toUpperCase();
-            for (var i = 0; i < TAX_CATS.length; i++) {
-                if (TAX_CATS[i].label === g) return TAX_CATS[i].tax;
-            }
-            return 0;
+            return window.OsatTaxGroups ? window.OsatTaxGroups.rate(group) : 0;
         }
 
         function getDiscountLabel(article) {
