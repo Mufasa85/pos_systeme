@@ -307,8 +307,12 @@ Vous pouvez aussi désactiver un compte ou modifier son rôle.
 ### Gérer les taxes
 
 1. Cliquez sur **Taxes**.
-2. Le système contient déjà les taxes par défaut (Groupe A à P).
-3. Vous pouvez ajouter des taxes personnalisées, mais vous ne pouvez pas modifier les 16 premières taxes du système.
+2. Le système contient déjà les groupes de taxation officiels de la DGI, du **groupe A au groupe S** (nomenclature FACNO v2.0). Ils portent le badge « Officiel DGI ».
+3. Vous ne pouvez **ni modifier ni supprimer** un groupe officiel.
+4. Vous pouvez ajouter des taxes **personnalisées**, à condition de choisir une étiquette hors nomenclature :
+   - les lettres **A à S** sont réservées à la DGI ;
+   - les lettres **T à Z** sont réservées à ses évolutions futures ;
+   - utilisez par exemple `CUST1`, `TVA20`, etc.
 
 ### Modifier les paramètres du magasin
 

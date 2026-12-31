@@ -143,7 +143,18 @@ Champs `store_*` : ce sont ceux de l'**émetteur d'affichage**.
 | `pdv`, `nid`, `token`, `port` | société | boutique |
 | `store_homologation` | boutique de session | boutique de session |
 | `store_logo` | boutique de session | boutique de session |
+| `shop_id`, `service_type` | boutique de session | boutique de session |
 | `emitter_source` | `company` | `shop` |
+
+> ⚠️ **`store_homologation` n'est JAMAIS absent de la réponse.** Il décide de
+> l'assujétissement à la TVA : côté POS web, `isShopAssujeti()` verrouille le
+> type de facture sur « FV » quand il est faux, et le modal « Informations
+> Facture » affiche alors « Ce magasin n'est pas assujéti à la TVA ».
+>
+> Ce champ sort de l'**émetteur** (`DgiTokenResolver`), pas du bloc
+> « boutique » : pour un super_admin (source `company`), il n'y a pas de
+> boutique émettrice, mais l'homologation de sa boutique reste opposable.
+> ⚠️ Le mettre dans le bloc `if ($shop)` produit exactement ce message à tort.
 
 > ⚠️ `token` est renvoyé au POS web (usage historique : la page
 > `/parametres` l'affiche et le permet de modifier). Il **n'est jamais**
@@ -237,6 +248,8 @@ Règles d'usage :
 | 8 | collision d'ISF | le caissier garde son token |
 | 9 | relecture d'une facture | le token de l'émetteur de la vente |
 | 10 | payload `emitter` | aucun token |
+| 11 | super_admin (source `company`) | l'homologation de sa boutique est conservée |
+| 12 | caissier (source `shop`) | son homologation |
 
 ---
 

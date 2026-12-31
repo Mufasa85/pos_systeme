@@ -120,7 +120,9 @@ désactivée → 403), et la **politique d'accès aux pages** du super_admin
     "receipt": {
       "paper_type": "80mm",
       "receipt_padding_80mm": { "h": 0, "v": 1 },
-      "receipt_padding_57mm": { "h": 0, "v": 1 }
+      "receipt_padding_57mm": { "h": 0, "v": 1 },
+      "receipt_font_weight_80mm": 700,
+      "receipt_font_weight_57mm": 700
     }
   }
 }
@@ -132,6 +134,11 @@ désactivée → 403), et la **politique d'accès aux pages** du super_admin
 >
 > **`permissions.caisse`** reflète `utilisateurs.acces_caisse` : le manager peut
 > retirer un caissier du poste de vente, l'app doit le refléter.
+>
+> **`receipt_font_weight_*`** — épaisseur du texte du ticket (`400` / `500` /
+> `600` / `700`, défaut `700` = gras). Sur imprimante thermique, un texte fin
+> ou italique est rendu en trame de points : il apparaît pâle et difficile à
+> lire. L'app doit appliquer ce poids à l'impression du ticket.
 
 **Réponse 200 (2FA activée)** — aucun token d'accès n'est émis :
 

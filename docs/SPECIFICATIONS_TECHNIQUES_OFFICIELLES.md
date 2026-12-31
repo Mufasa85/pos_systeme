@@ -181,9 +181,9 @@ Le POS System est développé pour répondre aux besoins des petits commerces, s
 
 | ID | Exigence | Priorité |
 |----|----------|----------|
-| F30 | Le système doit gérer les groupes de taxes DGI (A à P). | Obligatoire |
-| F31 | Le système doit protéger les 16 taxes système par défaut. | Obligatoire |
-| F32 | Le système doit permettre l'ajout de taxes personnalisées. | Optionnel |
+| F30 | Le système doit gérer les groupes de taxes DGI (A à S, nomenclature FACNO v2.0). | Obligatoire |
+| F31 | Le système doit protéger les groupes de taxation officiels, identifiés par leur **étiquette** (A à S) et non par leur id. | Obligatoire |
+| F32 | Le système doit permettre l'ajout de taxes personnalisées, dont l'étiquette est hors nomenclature (ni A..S, ni T..Z réservés). | Optionnel |
 | F33 | Le système doit calculer la TVA en fonction du taux de taxe sélectionné. | Obligatoire |
 
 ### 6. Facturation et impression

@@ -107,9 +107,10 @@
 | Colonne | Type | Contraintes | Description |
 |---------|------|-------------|-------------|
 | `id` | INT | PK, AUTO_INCREMENT | Identifiant unique |
-| `code_barres` | VARCHAR(50) | NOT NULL, UNIQUE | Code-barres du produit |
+| `code_barres` | VARCHAR(50) | NOT NULL, UNIQUE **(shop_id, code_barres)** | Code-barres du produit |
 | `nom` | VARCHAR(100) | NOT NULL | Nom du produit |
 | `category_id` | INT | FK → categories(id) | Catégorie du produit |
+| `shop_id` | INT | FK → shops(id), **NOT NULL** | Boutique du produit |
 | `prix` | DECIMAL(10,2) | NOT NULL | Prix de vente |
 | `stock` | INT | NOT NULL, DEFAULT 0 | Quantité en stock |
 | `stock_minimum` | INT | NOT NULL, DEFAULT 10 | Seuil d'alerte stock |
@@ -118,7 +119,25 @@
 **Relations:**
 - `N:1` ← `categories` (appartient à une catégorie)
 - `N:1` ← `taxes` (appartient à un groupe de taxe)
+- `N:1` ← `shops` (appartient à une boutique)
 - `1:N` → `details_vente` (peut être vendu plusieurs fois)
+
+**⚠️ `code_barres` est unique PAR BOUTIQUE** (migration
+`2026_12_05_produits_code_barres_par_boutique.sql`) :
+`uk_produit_shop_code (shop_id, code_barres)`.
+
+Conséquence : le **même** code-barres (un EAN) peut coexister dans
+plusieurs boutiques — c'est le cas normal, un EAN est global par nature.
+C'est aussi ce qui permet d'importer le **même catalogue fournisseur**
+dans deux boutiques sans que le second import échoue.
+
+En revanche, `shop_id` est **NOT NULL** : un produit appartient toujours
+à une boutique. C'est ce qui ferme le contournement « deux lignes NULL
+avec le même code-barres » (`NULL != NULL` en MySQL).
+
+Conséquence applicative : **toute lecture par code-barres doit être
+scopée à la boutique** (`Product::findByBarcode($barcode, $shopId)`),
+sinon un caissier peut vendre le produit d'une autre boutique.
 
 ---
 

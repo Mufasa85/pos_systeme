@@ -4,6 +4,83 @@
 
 ---
 
+## Session de modifications - 12/10/2026
+
+### 1. Lisibilité du ticket 57mm / 80mm (épaisseur du texte)
+
+**Problème :** sur imprimante thermique, les mentions secondaires du ticket
+(adresse, client, TVA, paiement, annotations de remise) sont rendues en
+**trame de points** : le texte fin et gris paraît pâle et difficile à lire.
+L'italique (« Merci de votre visite », « Exonération ») est illisible sur ce
+type d'imprimante.
+
+**Solution :**
+- Le texte du ticket est imprimé en **gras (700)** par défaut, l'italique est
+  neutralisé, et le poids est **configurable par format** (57mm / 80mm).
+- Nouveau réglage « Épaisseur du texte » (400 / 500 / 600 / 700) dans
+  **Paramètres → Format d'impression**, sur le même modèle que l'existant
+  « Espacement des articles ».
+
+**API ajoutée :**
+- `GET  /api/settings/receipt-font-weight` → `{ "57mm": 700, "80mm": 700 }`
+- `POST /api/settings/receipt-font-weight` → `{ paper_type, font_weight }` (Admin)
+
+**Fichiers modifiés :**
+- `app/controllers/SettingsController.php` — endpoints + validation (400/500/600/700)
+- `routes/api.php` — 2 routes
+- `app/views/parametres.php` — UI + chargement + sauvegarde
+- `public/assets/js/paper-type.js` — application du poids à l'impression (iframe + `window.print()`)
+- `public/assets/js/app.js` — moteur d'impression legacy
+- `public/assets/css/styles.css` — styles `@media print`
+- `app/views/layout/header-minimal.php` — page facture publique (résolution serveur)
+- `app/Services/MobileAuthService.php` — exposition à l'app mobile
+- `tests/js/paper-type-font-weight.test.js` — tests (4)
+
+---
+
+### 2. Résolution CÔTÉ SERVEUR des réglages d'impression (0 requête)
+
+**Problème :** la première version récupérait le format, le padding et le poids
+par **3 requêtes HTTP imbriquées (sérielles)** avant chaque impression
+(≈ 300 ms de latence sur un chemin critique : le caissier clique et attend).
+
+**Solution :** les réglages sont désormais résolus **côté serveur** et injectés
+dans le HTML sous forme d'une constante `PRINT_SETTINGS`, lue par
+`paper-type.js` **sans aucune requête**.
+
+**Nouvelle source de vérité :**
+- `app/Services/PrintSettingsService.php` — résolution centralisée
+  (`paperType()`, `fontWeight()`, `padding()`, `all()`)
+- `app/Services/SettingsReader.php` — interface de lecture (permet de tester
+  le service sans base de données)
+- `app/models/Settings.php` implémente désormais `SettingsReader`
+
+**Fichiers modifiés :**
+- `app/controllers/PageController.php` — résolution + injection dans `$data`
+- `app/views/layout/header.php` — constante `PRINT_SETTINGS`
+- `app/views/layout/header-minimal.php` — idem (page facture publique)
+- `public/assets/js/paper-type.js` — `syncFromServerSettings()` + repli API
+  **parallélisé** (`Promise.all`) et **mémorisé**
+- `app/controllers/SettingsController.php`, `app/Services/MobileAuthService.php`
+  — délèguent au service (plus de duplication de logique)
+
+**Résultat :**
+
+| Scénario | Avant | Après |
+|----------|-------|-------|
+| Impression depuis la caisse | 3 requêtes sérielles (~300 ms) | **0 requête** |
+| Page publique `/facture/<id>` | 3 requêtes sérielles | **0 requête** |
+| Page sans layout serveur | 3 requêtes sérielles | 3 requêtes **parallèles** (~100 ms) |
+
+**Tests :**
+- `tests/Unit/PrintSettingsServiceTest.php` — 11 tests (repli, validation, JSON)
+- `tests/Fixtures/InMemorySettingsReader.php` — double de test
+- `tests/js/paper-type-font-weight.test.js` — 1 test supplémentaire qui prouve
+  l'absence totale de requête HTTP quand `PRINT_SETTINGS` est injecté
+- `tests/bootstrap.php` — autoloader des fixtures `Tests\*`
+
+---
+
 ## Session de modifications - 01/05/2026 (matin)
 
 ### 1. Alignement des actions dans les tableaux

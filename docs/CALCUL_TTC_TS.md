@@ -630,36 +630,59 @@ production une fois la formule convergée.
 
 ## 10. Groupes de taxation DGI (référence)
 
-`app.js:1365-1382` (`TAX_CATEGORIES`) et `app.js:2745-2761`
-(`PROFORMA_TAX_CATEGORIES`) — **doublon à factoriser**.
+> **Mise à jour FACNO v2.0 (2026-12-21)** — la nomenclature vivait en dur dans
+> 7 fichiers (`app.js` ×2, `hotel-facturation.js`, `recharges.js`,
+> `facture.php`, `facture-ticket.php`, `DgiReportService`). Elle est désormais
+> **une seule source** : `app/core/TaxGroups.php` (PHP), injectée au front par
+> `app/views/partials/tax-groups.php` (`window.TAX_GROUPS`) et lue via
+> `public/assets/js/tax-groups.js` (`window.OsatTaxGroups`).
+> Les tableaux `TAX_CATEGORIES`, `PROFORMA_TAX_CATEGORIES`, `TAX_CATS` et
+> `HOTEL_TAX_CATEGORIES` **n'existent plus**.
 
 | Étiquette | Taux | Libellé | Clé HT | Clé TVA | Clé TS |
 |---|---|---|---|---|---|
-| A | 0 % | EXONERE ET HORS CHAMP | `haa` | `vaa` | `tsa` |
-| B | 16 % | Taxable | `hab` | `vab` | `tsb` |
-| C | 5 % | Taxable | `hac` | `vac` | `tsc` |
+| A | 0 % | Exonéré | `haa` | `vaa` | `tsa` |
+| B | 16 % | Taxable 16% | `hab` | `vab` | `tsb` |
+| C | 5 % | Taxable 5% | `hac` | `vac` | `tsc` |
 | D | 0 % | Régimes dérogatoires TVA | `had` | `vad` | `tsd` |
 | E | 0 % | Exportation et opérations assimilées | `hae` | `vae` | `tse` |
-| F | 16 % | TVA marché public à financement extérieur | `haf` | `vaf` | `tsf` |
-| G | 5 % | TVA marché public à financement extérieur | `hag` | `vag` | `tsg` |
-| H | 0 % | Consignation/déconsignation emballage | `hah` | `vah` | `tsh` |
+| F | 16 % | TVA marché public à financement extérieur (16%) | `haf` | `vaf` | `tsf` |
+| G | 5 % | TVA marché public à financement extérieur (5%) | `hag` | `vag` | `tsg` |
+| H | 0 % | Consignation / déconsignation d'emballage | `hah` | `vah` | `tsh` |
 | I | 0 % | Garantie et caution | `hai` | `vai` | `tsi` |
 | J | 0 % | Débours | `haj` | `vaj` | `tsj` |
 | K | 0 % | Opérations réalisées par les non-assujettis | `hak` | `vak` | `tsk` |
-| L | 0 % | Prélèvements sur les ventes | `hal` | `val` | `tsl` |
-| M | 0 % | Ventes réglementées TVA spécifique | `ham` | `vam` | `tsm` |
+| L | 0 % | Prélèvements sur ventes | `hal` | `val` | `tsl` |
+| M | 0 % | Ventes réglementées avec TVA spécifique | `ham` | `vam` | `tsm` |
 | N | 0 % | TVA spécifique | `han` | `van` | `tsn` |
-| O | 1 % | Taxable | `hao` | `vao` | `tso` |
-| P | 1 % | TVA marché public à financement extérieur | `hap` | `vap` | `tsp` |
+| O | 1 % | Taxable 1% | `hao` | `vao` | `tso` |
+| P | 1 % | TVA marché public à financement extérieur (1%) | `hap` | `vap` | `tsp` |
+| **Q** | **8 %** | **Taxable 8%** | `haq` | `vaq` | `tsq` |
+| **R** | **8 %** | **TVA marché public à financement extérieur (8%)** | `har` | `var` | `tsr` |
+| **S** | **0 %** | **Hors champ** | `has` | `vas` | `tss` |
+
+> **Groupes T à Z : RÉSERVÉS.** Le PDF FACNO v2.0 les réserve « afin de
+> permettre la prise en compte d'éventuelles évolutions de la réglementation
+> fiscale ». `TaxController::create()` refuse de les créer, et refuse aussi de
+> créer une taxe personnalisée portant une lettre officielle A..S (deux lignes
+> pour la même lettre rendraient `ProductImportService::resolveTaxId()`
+> ambigu, sans erreur visible).
+>
+> **A ne couvre plus que l'exonéré** : le hors champ a son propre groupe S.
+> Les tickets impriment deux blocs distincts (« EXONERE: » et « HORS CHAMP: »)
+> là où un seul bloc « EXONERE ET HORS CHAMP » les confondait.
 
 > La réponse DGI (`data.ht_tva_group`) contient `ha` (HT par groupe), `va` (TVA
 > par groupe) et `ts` (TS par groupe) — c'est **la** ventilation fiscale de la
-> facture. Le ticket l'affiche (`app.js:1400-1430`).
+> facture. Le ticket l'affiche (`posCart.getTaxBreakdownHtml()`).
 >
-> **Relation vérifiée côté provider** (`app/services/DgiReportService.php:839-881`) :
+> **Relation vérifiée côté provider** (`DgiReportService::buildAmountWarnings()`) :
 > `Σ(ha) = TTC` et `Σ(ts) = TS_TOTAL`. En revanche `Σ(va) ≠ TVA total`
 > (écart mesuré de 6 800 sur le payload de référence) — la relation n'est donc
 > **pas** contrôlée, pour éviter un faux positif systématique.
+> ⚠️ Les 19 groupes entrent désormais dans `Σ(ha)` : avant la v2.0, une
+> facture en Q/R/S était **hors** de la somme et déclenchait un faux
+> avertissement « la somme des HT par catégorie diffère du TTC ».
 
 ---
 

@@ -637,12 +637,12 @@ _Livré le 2026-11-30. Décisions D1/D2/D3/D4 appliquées comme suit :_
 
 | Vérification | Résultat |
 |---|---|
-| `phpunit` (512 tests) | ✅ 190 unitaires + 302 intégration + 20 nouveaux — 0 échec |
+| `phpunit` (514 tests) | ✅ 190 unitaires + 302 intégration + 22 nouveaux — 0 échec, stable sur 3 runs consécutifs |
 | `phpstan analyse` | ✅ 0 nouvelle erreur (11 erreurs préexistantes dans d'autres fichiers) |
-| `php-cs-fixer --dry-run` | ✅ 0 écart sur les 9 fichiers PHP touchés |
+| `php-cs-fixer --dry-run` | ✅ 0 écart sur les fichiers PHP touchés (l'écart CRLF signalé sur `SettingsController.php` est préexistant : le fichier est en CRLF et `.gitattributes` impose `eol=lf`) |
 | `gradlew :app:compileDebugKotlin` | ✅ BUILD SUCCESSFUL |
 | Sonde BDD (matrice) | ✅ 9 cas conformes au plan, token caissier **identique** à l'ancien |
-| Vérification HTTP bout en bout | ✅ super_admin → HTTP 200, `emitter_source=company`, « OSAT SFE », **plus de 500 « Token DGI non configuré »** ; caissier → HTTP 200, `emitter_source=shop`, token identique ; **aucune fuite de token** |
+| Vérification HTTP bout en bout | ✅ super_admin → HTTP 200, `emitter_source=company`, « OSAT SFE », **plus de 500 « Token DGI non configuré »** ; caissier → HTTP 200, `emitter_source=shop`, token identique ; `store_homologation=true` pour les deux ; **aucune fuite de token** |
 
 ### Reste à faire (donnée — MySQL appartient à l'utilisateur)
 
@@ -665,3 +665,4 @@ UPDATE utilisateurs SET shop_id = NULL WHERE role = 'super_admin';
 |---|---|---|
 | 2026-11-26 | 1.0 | Plan initial. Diagnostic mesuré sur la BDD réelle (3 profils de session, 6 appels DGI réels). Décision R1/R2/R3/R4 appliquée. D1-D4 en attente d'arbitrage. |
 | 2026-11-30 | 1.1 | **Implémentation livrée.** Résolveur + 5 sites branchés + source unique d'identité + app Android + 19 tests. D1-b/D2-b/D3-a retenus, D4 hors périmètre. Le contrat est dans `docs/API_DGI_EMETTEUR.md`. Restent 3 actions de données (§11). |
+| 2026-11-30 | 1.2 | **Correctif de régression.** `store_homologation` était écrit dans le bloc `if ($shop)` de `SettingsController` : pour un super_admin (source `company`) il n'était donc pas envoyé, et le modal « Informations Facture » affichait à tort « Ce magasin n'est pas assujéti à la TVA ». Le champ sort désormais de l'émetteur (`DgiTokenResolver`), comme `shop_id`/`service_type` qui viennent de la boutique de session. 2 tests ajoutés (22 au total). |

@@ -391,7 +391,11 @@ FK : `fk_type_client` → `type_client(id)`.
 | `taux` | DECIMAL(5,2) | Taux en % |
 | `couleur` | VARCHAR(7) | Couleur associée |
 
-Les 16 premières taxes sont considérées comme "système" et ne peuvent pas être modifiées/supprimées (`id <= 16`).
+**Protection des taxes officielles (depuis la FACNO v2.0, 2026-12-21).** Une taxe est officielle si son **étiquette** appartient à la nomenclature DGI (`app/core/TaxGroups.php` : A à S). Elle ne peut alors être ni modifiée ni supprimée.
+
+L'ancienne règle `id <= 16` est abolie : elle protégeait A..P mais laissait Q, R et S — groupes officiels depuis la v2.0 — modifiables, et elle protégeait à tort toute taxe personnalisée ayant reçu un petit id. Les id ne sont pas stables d'une base à l'autre, la lettre l'est.
+
+De plus, la **création** d'une taxe est refusée si l'étiquette demandée est officielle (A..S) ou réservée (T à Z, que la DGI garde pour des évolutions futures). Une taxe personnalisée doit porter une étiquette hors nomenclature (ex. `CUST1`).
 
 ### 6. `produits`
 
@@ -683,6 +687,10 @@ Tous les modèles utilisent `App\Core\Database::getInstance()` pour accéder à 
 | GET | `/api/settings/theme` | `SettingsController::getTheme` | Non |
 | POST | `/api/settings/paper-type` | `SettingsController::updatePaperType` | Admin |
 | GET | `/api/settings/paper-type` | `SettingsController::getPaperType` | Non |
+| POST | `/api/settings/receipt-padding` | `SettingsController::updateReceiptPadding` | Admin |
+| GET | `/api/settings/receipt-padding` | `SettingsController::getReceiptPadding` | Non |
+| POST | `/api/settings/receipt-font-weight` | `SettingsController::updateReceiptFontWeight` | Admin |
+| GET | `/api/settings/receipt-font-weight` | `SettingsController::getReceiptFontWeight` | Non |
 
 ### Proxy / Intégrations externes
 
