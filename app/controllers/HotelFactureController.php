@@ -452,6 +452,7 @@ class HotelFactureController extends Controller
                     d.remise_type AS d_remise_type, d.remise_value AS d_remise_value,
                     d.taxe_specifique_type AS d_ts_type, d.taxe_specifique_value AS d_ts_value,
                     p.nom AS produit_nom,
+                    p.code_barres AS produit_code_barres,
                     p.prod_service AS produit_prod_service,
                     t.taux AS produit_tax_rate,
                     t.etiquette AS produit_tax_etiquette
@@ -475,6 +476,7 @@ class HotelFactureController extends Controller
                     he.taxe_specifique_type, he.taxe_specifique_value,
                     he.tax_rate,
                     p.nom AS produit_nom,
+                    p.code_barres AS produit_code_barres_db,
                     p.prod_service AS produit_prod_service_db,
                     t.taux AS produit_tax_rate_db,
                     t.etiquette AS produit_tax_etiquette_db
@@ -504,6 +506,11 @@ class HotelFactureController extends Controller
             $extrasParVente[$vid]['produits'][] = [
                 'produit_id'           => (int)$row['produit_id'],
                 'nom'                  => (string)($row['produit_nom'] ?? ('Produit #' . (int)$row['produit_id'])),
+                // Code-barres du produit : il doit remonter jusqu'au payload
+                // DGI de la facture hôtel (cf. hotel-facturation.js →
+                // buildDgiPayload). `null` quand la ligne ne porte pas de
+                // produit (extra legacy) : le JS envoie alors ''.
+                'code_barres'          => $row['produit_code_barres'] !== null ? (string)$row['produit_code_barres'] : null,
                 'quantite'             => (float)$row['d_quantite'],
                 'prix_unitaire'        => (float)$row['d_prix'],
                 'remise_type'          => (string)($row['d_remise_type'] ?? '%'),
@@ -591,6 +598,9 @@ class HotelFactureController extends Controller
             $extrasParVente[$key]['produits'][] = [
                 'produit_id'           => $produitId,
                 'nom'                  => $nom,
+                // Code-barres du produit (même raison que la source 1).
+                // `null` si la ligne ne porte pas de produit.
+                'code_barres'          => $row['produit_code_barres_db'] !== null ? (string)$row['produit_code_barres_db'] : null,
                 'quantite'             => $qty,
                 'prix_unitaire'        => $prixUnit,
                 'remise_type'          => $rType,

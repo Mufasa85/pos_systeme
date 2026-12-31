@@ -572,6 +572,11 @@ class CaisseBrouillonController extends Controller
             $clean[] = [
                 'produit_id'             => $produitId,
                 'nom'                    => mb_substr((string)($item['nom'] ?? ('Produit #' . $produitId)), 0, 190),
+                // Code-barres du produit : il est renvoyé tel quel à la
+                // reprise pour que le payload DGI d'un panier restauré soit
+                // identique à celui d'une vente faite directement.
+                // (Colonne `produits.code_barres` : VARCHAR(50).)
+                'code_barres'            => mb_substr((string)($item['code_barres'] ?? ''), 0, 50),
                 'prix'                   => (float)($item['prix'] ?? 0),
                 'quantite'               => $quantite,
                 'maxStock'               => isset($item['maxStock']) ? (float)$item['maxStock'] : null,
