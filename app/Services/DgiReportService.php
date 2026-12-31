@@ -15,27 +15,15 @@ use DateTimeImmutable;
 class DgiReportService
 {
     /**
-     * Taxonomie DGI A-P. Elle reprend les libellés déjà utilisés dans les
-     * tickets de facture du POS.
+     * Taxonomie DGI des groupes de taxation (A..S depuis la FACNO v2.0).
+     *
+     * ⚠️ Source unique : `App\Core\TaxGroups`. Ne PAS recréer de liste ici :
+     * avant la v2.0, la même taxonomie vivait en dur dans 7 fichiers et la
+     * moindre évolution fiscale devait être répliquée à la main.
+     *
+     * @see \App\Core\TaxGroups::GROUPS
      */
-    private const TAX_CATEGORIES = [
-        'A' => ['label' => 'Exonéré et hors champ', 'rate' => 0.0],
-        'B' => ['label' => 'Taxable', 'rate' => 16.0],
-        'C' => ['label' => 'Taxable', 'rate' => 5.0],
-        'D' => ['label' => 'Régimes dérogatoires TVA', 'rate' => 0.0],
-        'E' => ['label' => 'Exportation et opérations assimilées', 'rate' => 0.0],
-        'F' => ['label' => 'TVA marché public à financement extérieur', 'rate' => 16.0],
-        'G' => ['label' => 'TVA marché public à financement extérieur', 'rate' => 5.0],
-        'H' => ['label' => 'Consignation/déconsignation emballage', 'rate' => 0.0],
-        'I' => ['label' => 'Garantie et caution', 'rate' => 0.0],
-        'J' => ['label' => 'Débours', 'rate' => 0.0],
-        'K' => ['label' => 'Opérations réalisées par les non-assujettis', 'rate' => 0.0],
-        'L' => ['label' => 'Prélèvements sur les ventes', 'rate' => 0.0],
-        'M' => ['label' => 'Ventes réglementées TVA spécifique', 'rate' => 0.0],
-        'N' => ['label' => 'TVA spécifique', 'rate' => 0.0],
-        'O' => ['label' => 'Taxable', 'rate' => 1.0],
-        'P' => ['label' => 'TVA marché public à financement extérieur', 'rate' => 1.0],
-    ];
+    private const TAX_CATEGORIES = \App\Core\TaxGroups::GROUPS;
 
     /**
      * Types de facture DGI, avec leur libellé.
@@ -1041,7 +1029,10 @@ class DgiReportService
     }
 
     /**
-     * Normalise les catégories A-P du tableau global.
+     * Normalise les catégories A..S du tableau global.
+     *
+     * Les clés DGI (`haa`, `vaa`, `tsa`, …) viennent de `TaxGroups::GROUPS` :
+     * une lettre ajoutée à la nomenclature y apparaît automatiquement.
      */
     private function normalizeTaxGroups(array $final): array
     {
@@ -1051,9 +1042,10 @@ class DgiReportService
 
         $groups = [];
         foreach (self::TAX_CATEGORIES as $code => $definition) {
-            $amount = $this->number($ha['ha' . strtolower($code)] ?? 0);
-            $tva = $this->number($va['va' . strtolower($code)] ?? 0);
-            $tsAmount = $this->number($ts['ts' . strtolower($code)] ?? 0);
+            $lower = strtolower($code);
+            $amount = $this->number($ha[$definition['key']] ?? 0);
+            $tva = $this->number($va['va' . $lower] ?? 0);
+            $tsAmount = $this->number($ts['ts' . $lower] ?? 0);
 
             $groups[] = [
                 'code' => $code,
