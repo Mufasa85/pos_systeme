@@ -171,13 +171,104 @@ class DgiReportServiceTest extends TestCase
             $groups[$group['code']] = $group;
         }
 
-        $this->assertCount(16, $groups);
-        $this->assertSame('Taxable', $groups['B']['label']);
+        // 19 groupes depuis la FACNO v2.0 (A..S) : Q et R à 8 %, S hors champ.
+        $this->assertCount(19, $groups);
+        $this->assertSame('Taxable 16%', $groups['B']['label']);
         $this->assertEqualsWithDelta(16.0, $groups['B']['rate'], 0.001);
         $this->assertEqualsWithDelta(57001241.18, $groups['B']['amount'], 0.001);
         $this->assertEqualsWithDelta(9241456.03, $groups['B']['tva'], 0.001);
         $this->assertEqualsWithDelta(757859.0, $groups['B']['ts'], 0.001);
         $this->assertEqualsWithDelta(0.0, $groups['D']['amount'], 0.001);
+    }
+
+    /**
+     * Les groupes ajoutés par la FACNO v2.0 doivent être PRÉSENTS dans le
+     * rapport même quand le provider ne les renvoie pas (période antérieure) :
+     * c'est ce qui évite le faux avertissement « la somme des HT par catégorie
+     * diffère du TTC » dès qu'une facture en Q/R/S est émise.
+     */
+    public function testLesGroupesQrsDeLaFacnoV2SontPresentsMemeSiLeProviderNeLesRenvoiePas(): void
+    {
+        $service = new DgiReportService();
+        $report = $service->normalizePayload($this->samplePayload);
+
+        $groups = [];
+        foreach ($report['tax_groups'] as $group) {
+            $groups[$group['code']] = $group;
+        }
+
+        $this->assertArrayHasKey('Q', $groups);
+        $this->assertArrayHasKey('R', $groups);
+        $this->assertArrayHasKey('S', $groups);
+
+        $this->assertSame('Taxable 8%', $groups['Q']['label']);
+        $this->assertEqualsWithDelta(8.0, $groups['Q']['rate'], 0.001);
+        $this->assertSame('TVA marché public à financement extérieur (8%)', $groups['R']['label']);
+        $this->assertEqualsWithDelta(8.0, $groups['R']['rate'], 0.001);
+        $this->assertSame('Hors champ', $groups['S']['label']);
+        $this->assertEqualsWithDelta(0.0, $groups['S']['rate'], 0.001);
+
+        // Le groupe A ne porte plus que l'exonéré (le hors champ a son groupe).
+        $this->assertSame('Exonéré', $groups['A']['label']);
+    }
+
+    /**
+     * Un provider qui renvoie des montants sur Q/R/S ne doit plus produire
+     * d'écart « somme des HT par catégorie ≠ TTC » : les 19 groupes entrent
+     * dans la somme. Avant la v2.0, le groupe Q était hors de `Σ(ha)` et
+     * déclenchait ce faux avertissement.
+     */
+    public function testDesMontantsSurQrsEntrentDansLeControleDeCoherence(): void
+    {
+        // Montant de 1 000 HT en groupe Q (8 %), réparti de façon cohérente
+        // entre le total global et le détail par type, sinon c'est un AUTRE
+        // avertissement (somme par type ≠ total global) qui se déclencherait.
+        $payload = $this->samplePayload;
+        $payload['data_final']['ha']['haq'] = 1000.0;
+        $payload['data_final']['va']['vaq'] = 80.0;
+        $payload['data_final']['ts']['tsq'] = 0.0;
+        $payload['data_final']['HT1'] = (float)$payload['data_final']['HT1'] + 1000.0;
+        $payload['data_final']['TVA'] = (float)$payload['data_final']['TVA'] + 80.0;
+        $payload['data_final']['TTC'] = (float)$payload['data_final']['TTC'] + 1000.0;
+
+        $payload['data_par_type']['FV']['ha']['haq'] = 1000.0;
+        $payload['data_par_type']['FV']['va']['vaq'] = 80.0;
+        $payload['data_par_type']['FV']['ts']['tsq'] = 0.0;
+        $payload['data_par_type']['FV']['HT1'] = (float)$payload['data_par_type']['FV']['HT1'] + 1000.0;
+        $payload['data_par_type']['FV']['TVA'] = (float)$payload['data_par_type']['FV']['TVA'] + 80.0;
+        $payload['data_par_type']['FV']['TTC'] = (float)$payload['data_par_type']['FV']['TTC'] + 1000.0;
+
+        $service = new DgiReportService();
+        $report = $service->normalizePayload($payload);
+
+        $byCode = [];
+        foreach ($report['tax_groups'] as $group) {
+            $byCode[$group['code']] = $group;
+        }
+
+        $this->assertEqualsWithDelta(1000.0, $byCode['Q']['amount'], 0.001);
+        $this->assertEqualsWithDelta(80.0, $byCode['Q']['tva'], 0.001);
+        $this->assertSame([], $report['warnings']);
+    }
+
+    /**
+     * Contre-épreuve : si le provider renvoyait un HT en Q que les 19 groupes
+     * ne couvraient PAS, l'avertissement de cohérence DOIT tomber. C'est ce
+     * qui prouve que le test précédent n'est pas vert par absence de contrôle.
+     */
+    public function testUnEcartSurUneCategorieResteDetecte(): void
+    {
+        $payload = $this->samplePayload;
+        $payload['data_final']['ha']['haq'] = 1000.0;
+
+        $service = new DgiReportService();
+        $report = $service->normalizePayload($payload);
+
+        $this->assertNotEmpty($report['warnings']);
+        $this->assertStringContainsString(
+            'diffère du TTC',
+            implode(' ', $report['warnings'])
+        );
     }
 
     public function testLesCategoriesSontCoherentesAvecLesTotaux(): void

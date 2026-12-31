@@ -44,13 +44,16 @@ class DgiTokenResolverTest extends TestCase
 
         // Société de test AUTONOME : la table `company_info` peut contenir
         // les données réelles (id = 1). On la sauvegarde et on la restaure.
+        //
+        // ⚠️ `company_info` est une ligne PARTAGÉE (id = 1) : d'autres tests
+        // (DgiReportControllerTest, ReportNifTest) la modifient aussi. On
+        // travaille donc sur une copie et on restaure à l'identique, sans
+        // dépendre de l'état laissé par les autres.
         $row = self::$pdo->query('SELECT * FROM company_info WHERE id = 1')->fetch(\PDO::FETCH_ASSOC);
         $this->companyExisted = is_array($row);
         $this->companyBackup = is_array($row) ? $row : [];
 
-        if ($this->companyExisted) {
-            self::$pdo->prepare('DELETE FROM company_info WHERE id = 1')->execute();
-        }
+        self::$pdo->prepare('DELETE FROM company_info WHERE id = 1')->execute();
 
         self::$pdo->exec(
             "INSERT INTO company_info (id, name, address, phone, email, ice, rccm, isf, nid, pdv, token, port)
@@ -331,6 +334,38 @@ class DgiTokenResolverTest extends TestCase
             json_encode($payload),
             'Le token DGI ne doit jamais apparaître dans le payload.'
         );
+    }
+
+    /**
+     * L'homologation DGI décide de l'assujétissement à la TVA : côté POS web,
+     * `isShopAssujeti()` verrouille le type de facture sur « FV » quand elle
+     * est fausse, et le modal « Informations Facture » affiche alors
+     * « Ce magasin n'est pas assujéti à la TVA ».
+     *
+     * Un super_admin (source 'company') doit donc conserver l'homologation
+     * de sa boutique — sinon ce message apparaît à tort.
+     */
+    public function testLEmetteurSocieteConserveLEHomologationDeLaBoutiqueDeSession(): void
+    {
+        $shopId = $this->creerBoutique('A', 'ISF_SHOP_A', 'TOKEN_SHOP_A');
+
+        $emitter = $this->resolver()->resolveIdentityEmitter($shopId, true);
+
+        $this->assertSame(DgiTokenResolver::SOURCE_COMPANY, $emitter['source']);
+        $this->assertTrue(
+            $emitter['homologation'],
+            'Un super_admin doit conserver l\'homologation de sa boutique (assujétissement TVA).'
+        );
+    }
+
+    public function testLEmetteurBoutiqueConserveSonHomologation(): void
+    {
+        $shopId = $this->creerBoutique('A', 'ISF_SHOP_A', 'TOKEN_SHOP_A');
+
+        $emitter = $this->resolver()->resolveIdentityEmitter($shopId, false);
+
+        $this->assertSame(DgiTokenResolver::SOURCE_SHOP, $emitter['source']);
+        $this->assertTrue($emitter['homologation']);
     }
 
     // ── Cas limites ────────────────────────────────────────────────────

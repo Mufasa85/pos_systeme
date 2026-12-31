@@ -29,6 +29,7 @@ class ProductBatchLookupTest extends TestCase
     private static $pdo;
     private $shopId;
     private $inactiveShopId;
+    private $otherShopId;
     private $categoryId;
     private $createdBarcodes = [];
 
@@ -50,6 +51,15 @@ class ProductBatchLookupTest extends TestCase
             'INSERT INTO shops (nom, code, actif) VALUES (?, ?, 0)'
         )->execute(['Boutique Inactive', $codeInactive]);
         $this->inactiveShopId = (int)self::$pdo->lastInsertId();
+
+        // 3e boutique ACTIVE : elle remplace le « produit sans boutique »
+        // (impossible depuis la migration 2026_12_05 : `produits.shop_id`
+        // est NOT NULL).
+        $codeOther = 'BLKO_' . strtoupper(bin2hex(random_bytes(3)));
+        self::$pdo->prepare(
+            'INSERT INTO shops (nom, code, actif) VALUES (?, ?, 1)'
+        )->execute(['Boutique Autre', $codeOther]);
+        $this->otherShopId = (int)self::$pdo->lastInsertId();
 
         self::$pdo->prepare(
             'INSERT INTO categories (category, shop_id) VALUES (?, ?)'
@@ -73,13 +83,14 @@ class ProductBatchLookupTest extends TestCase
             self::$pdo->prepare('DELETE FROM categories WHERE id = ?')->execute([$this->categoryId]);
             $this->categoryId = 0;
         }
-        foreach ([$this->shopId, $this->inactiveShopId] as $sid) {
+        foreach ([$this->shopId, $this->inactiveShopId, $this->otherShopId] as $sid) {
             if ($sid) {
                 self::$pdo->prepare('DELETE FROM shops WHERE id = ?')->execute([$sid]);
             }
         }
         $this->shopId = 0;
         $this->inactiveShopId = 0;
+        $this->otherShopId = 0;
     }
 
     /** Crée un produit en base et renvoie son id. */
@@ -191,14 +202,33 @@ class ProductBatchLookupTest extends TestCase
         );
     }
 
-    public function testUnProduitSansBoutiqueRattacheeEstTrouve(): void
+    /**
+     * ⚠️ Ce test REMPLACE l'ancien « un produit sans boutique rattachée
+     *    est trouvé » : depuis la migration 2026_12_05, `produits.shop_id`
+     *    est NOT NULL, donc un produit sans boutique n'existe plus.
+     *
+     *    Le cas équivalent qui compte désormais : le MÊME code-barres
+     *    dans DEUX boutiques. Le lookup scopé à une boutique doit
+     *    renvoyer LE PRODUIT DE CETTE BOUTIQUE (et pas celui de l'autre).
+     */
+    public function testLeMemeCodeBarresDansDeuxBoutiquesEstScopeALaBoutique(): void
     {
-        $barcode = 'BLKN' . random_int(1000000000, 9999999999);
-        $id = $this->createProduct($barcode, null);
+        $barcode = 'BLKD' . random_int(1000000000, 9999999999);
 
-        $result = (new Product())->findIdsByBarcodes([$barcode]);
+        // Boutique 1 : le produit du lookup.
+        $idA = $this->createProduct($barcode, $this->shopId);
 
-        $this->assertSame($id, $result[$barcode]);
+        // Boutique inactive : un produit qui porte le MÊME code-barres.
+        // Avec l'UNIQUE composite, c'est désormais possible.
+        $this->createProduct($barcode, $this->inactiveShopId);
+
+        $result = (new Product())->findIdsByBarcodes([$barcode], $this->shopId);
+
+        $this->assertSame(
+            $idA,
+            $result[$barcode],
+            'Le lookup scopé doit renvoyer le produit de la boutique cible.'
+        );
     }
 
     public function testUnCodeBarresInconnuRenvoieNull(): void
@@ -251,6 +281,10 @@ class ProductBatchLookupTest extends TestCase
     /**
      * Équivalence complète : un lot de cas variés, comparé entre l'ancien
      * chemin unitaire et le nouveau chemin batché.
+     *
+     * ⚠️ Le cas « produit sans boutique » a été REMPLACÉ par « produit
+     *    d'une 3e boutique » : depuis la migration 2026_12_05,
+     *    `produits.shop_id` est NOT NULL.
      */
     public function testLeLookupBatchedEstEquivalantAuLookupUnitaireSurDesCasVaries(): void
     {
@@ -260,14 +294,14 @@ class ProductBatchLookupTest extends TestCase
         $inactive = 'BLKV' . random_int(1000000000, 9999999999);
         $this->createProduct($inactive, $this->inactiveShopId);
 
-        $orphan = 'BLKO' . random_int(1000000000, 9999999999);
-        $this->createProduct($orphan, null);
+        $other = 'BLKO' . random_int(1000000000, 9999999999);
+        $this->createProduct($other, $this->otherShopId);
 
         $this->assertBatchMatchesUnit([
             $exact,
             strtolower($exact),
             $inactive,
-            $orphan,
+            $other,
             'BLK_INCONNU_' . random_int(1000, 9999),
         ]);
     }

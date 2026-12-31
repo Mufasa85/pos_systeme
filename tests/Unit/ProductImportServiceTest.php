@@ -445,6 +445,74 @@ class ProductImportServiceTest extends TestCase
         $spreadsheet->disconnectWorksheets();
     }
 
+    /**
+     * Le modèle STOCKS impose le format TEXTE à la colonne « code_barres ».
+     *
+     * ⚠️ Même exigence que le modèle produits : Excel transforme
+     *    automatiquement un code-barres à 13 chiffres en date, et le
+     *    produit deviendrait introuvable à l'import.
+     */
+    public function testLeModeleStocksImposeLeFormatTexteALaColonneCodeBarres(): void
+    {
+        $service = new ProductImportService();
+
+        ob_start();
+        $service->sendStockTemplate();
+        $binary = ob_get_clean();
+
+        $path = tempnam(sys_get_temp_dir(), 'modele_stock_test_') . '.xlsx';
+        file_put_contents($path, $binary);
+        $this->tmpFiles[] = $path;
+
+        $spreadsheet = IOFactory::load($path);
+        $sheet = $spreadsheet->getActiveSheet();
+
+        $this->assertSame(
+            '@',
+            $sheet->getStyle('A:A')->getNumberFormat()->getFormatCode(),
+            'La colonne « code_barres » doit être en format TEXTE.'
+        );
+
+        $cell = $sheet->getCell('A2');
+        $this->assertSame('5400141352573', (string)$cell->getValue());
+        $this->assertSame('s', $cell->getDataType(), 'Le code-barres doit rester une chaîne.');
+
+        // Les colonnes attendues du mode stocks.
+        $this->assertSame('code_barres', $sheet->getCell('A1')->getValue());
+        $this->assertSame('nom', $sheet->getCell('B1')->getValue());
+        $this->assertSame('stock', $sheet->getCell('C1')->getValue());
+        $this->assertSame('date_expiration', $sheet->getCell('D1')->getValue());
+
+        $spreadsheet->disconnectWorksheets();
+    }
+
+    /**
+     * Le modèle STOCKS est un fichier .xlsx valide, et son onglet d'aide
+     * rappelle les règles du mode.
+     */
+    public function testLeModeleStocksEstUnFichierValide(): void
+    {
+        $service = new ProductImportService();
+
+        ob_start();
+        $service->sendStockTemplate();
+        $binary = ob_get_clean();
+
+        $this->assertNotEmpty($binary, 'Le modèle ne doit pas être vide.');
+
+        $path = tempnam(sys_get_temp_dir(), 'modele_stock_test_') . '.xlsx';
+        file_put_contents($path, $binary);
+        $this->tmpFiles[] = $path;
+
+        $spreadsheet = IOFactory::load($path);
+        $this->assertSame('Stocks', $spreadsheet->getActiveSheet()->getTitle());
+
+        $aide = $spreadsheet->getSheetByName('Aide');
+        $this->assertNotNull($aide, 'Le modèle doit avoir un onglet « Aide ».');
+
+        $spreadsheet->disconnectWorksheets();
+    }
+
     // MARK: Lecture des fichiers
 
     public function testUnFichierXlsxEstLuEtLesEnTetesSontDetectes(): void

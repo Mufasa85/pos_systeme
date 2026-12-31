@@ -95,14 +95,14 @@ class UserPageAccessServiceTest extends TestCase
         $this->assertSame(UserPageAccessService::FAMILY_HOTEL, $catalog['hotel_reception']['family']);
     }
 
-    public function testLeCatalogueCouvreLesVingtDeuxPages(): void
+    public function testLeCatalogueCouvreLesVingtTroisPages(): void
     {
         $catalog = UserPageAccessService::getCatalog();
 
         $this->assertCount(
-            22,
+            23,
             $catalog,
-            'Le catalogue doit contenir 13 pages generales + 9 pages Hotel.'
+            'Le catalogue doit contenir 14 pages generales + 9 pages Hotel.'
         );
     }
 
@@ -111,7 +111,7 @@ class UserPageAccessServiceTest extends TestCase
         $general = UserPageAccessService::getPageKeys(UserPageAccessService::FAMILY_GENERAL);
         $hotel = UserPageAccessService::getPageKeys(UserPageAccessService::FAMILY_HOTEL);
 
-        $this->assertCount(13, $general);
+        $this->assertCount(14, $general);
         $this->assertCount(9, $hotel);
         $this->assertContains('caisse', $general);
         $this->assertContains('dashboard', $general);
@@ -175,7 +175,7 @@ class UserPageAccessServiceTest extends TestCase
 
         $map = $service->getVisibilityMap($this->vendeurId);
 
-        $this->assertCount(22, $map);
+        $this->assertCount(23, $map);
         foreach ($map as $pageKey => $visible) {
             $this->assertTrue($visible, 'La page « ' . $pageKey . ' » doit etre visible.');
         }

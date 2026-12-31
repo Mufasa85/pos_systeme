@@ -24,6 +24,7 @@ class ProductDashboardCountTest extends TestCase
     private static $pdo;
     private $shopId;
     private $inactiveShopId;
+    private $otherShopId;
     private $categoryId;
     private $createdBarcodes = [];
 
@@ -45,6 +46,15 @@ class ProductDashboardCountTest extends TestCase
             'INSERT INTO shops (nom, code, actif) VALUES (?, ?, 0)'
         )->execute(['Boutique Dashboard Inactive', $codeInactive]);
         $this->inactiveShopId = (int)self::$pdo->lastInsertId();
+
+        // Une 2e boutique ACTIVE : elle remplace le « produit sans
+        // boutique » (impossible depuis la migration 2026_12_05, qui
+        // rend `produits.shop_id` NOT NULL).
+        $codeOther = 'DASHO_' . strtoupper(bin2hex(random_bytes(3)));
+        self::$pdo->prepare(
+            'INSERT INTO shops (nom, code, actif) VALUES (?, ?, 1)'
+        )->execute(['Boutique Dashboard Autre', $codeOther]);
+        $this->otherShopId = (int)self::$pdo->lastInsertId();
 
         self::$pdo->prepare(
             'INSERT INTO categories (category, shop_id) VALUES (?, ?)'
@@ -68,13 +78,14 @@ class ProductDashboardCountTest extends TestCase
             self::$pdo->prepare('DELETE FROM categories WHERE id = ?')->execute([$this->categoryId]);
             $this->categoryId = 0;
         }
-        foreach ([$this->shopId, $this->inactiveShopId] as $sid) {
+        foreach ([$this->shopId, $this->inactiveShopId, $this->otherShopId] as $sid) {
             if ($sid) {
                 self::$pdo->prepare('DELETE FROM shops WHERE id = ?')->execute([$sid]);
             }
         }
         $this->shopId = 0;
         $this->inactiveShopId = 0;
+        $this->otherShopId = 0;
     }
 
     /**
@@ -187,14 +198,18 @@ class ProductDashboardCountTest extends TestCase
     }
 
     /**
-     * Cas super_admin : `$shopId` est null → tout le catalogue est compté,
-     * y compris les produits sans boutique rattachée.
+     * Cas super_admin : `$shopId` est null → tout le catalogue est compté.
+     *
+     * ⚠️ Depuis la migration 2026_12_05, `produits.shop_id` est NOT NULL :
+     *    il n'existe plus de produit sans boutique rattachée. Le compteur
+     *    couvre donc TOUTES les boutiques (actives comme inactives, sauf
+     *    `include_inactive`).
      */
     public function testLeCompteurSansBoutiqueCompteToutLeCatalogue(): void
     {
         $this->createProduct('DSA' . random_int(100000, 999999), $this->shopId, 5, [['stock' => 50.0, 'exp' => null]]);
-        // Produit sans boutique rattachée : il reste visible (s.id IS NULL).
-        $this->createProduct('DSAN' . random_int(100000, 999999), null, 5, [['stock' => 50.0, 'exp' => null]]);
+        // Produit d'une 2e boutique : il reste visible pour le super_admin.
+        $this->createProduct('DSAN' . random_int(100000, 999999), $this->otherShopId, 5, [['stock' => 50.0, 'exp' => null]]);
 
         $product = new Product();
 
@@ -208,7 +223,7 @@ class ProductDashboardCountTest extends TestCase
     public function testLesStocksFaiblesSansBoutiqueCouvrentToutLeCatalogue(): void
     {
         $this->createProduct('DSW' . random_int(100000, 999999), $this->shopId, 5, [['stock' => 50.0, 'exp' => null]]);
-        $this->createProduct('DSWO' . random_int(100000, 999999), null, 5, [['stock' => 1.0, 'exp' => null]]);
+        $this->createProduct('DSWO' . random_int(100000, 999999), $this->otherShopId, 5, [['stock' => 1.0, 'exp' => null]]);
 
         $product = new Product();
 

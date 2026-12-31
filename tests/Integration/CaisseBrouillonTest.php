@@ -116,12 +116,17 @@ class CaisseBrouillonTest extends TestCase
      * Appelle le contrôleur réel et retourne [statusCode, payload décodé].
      *
      * Le body est transmis via $_POST : le contrôleur lit `php://input` puis
-     * bascule sur $_POST (cf. CaisseBrouillonController::jsonInput) → le flux
-     * est donc identique à celui d'un appel AJAX réel.
+     * bascule sur $_POST (cf. CaisseBrouillonController::jsonInput) → le
+     * flux est donc identique à celui d'un appel AJAX réel.
+     *
+     * ⚠️ Les paramètres de QUERY STRING (`?depuis_jours=2`) passent par
+     *    $_GET : on les injecte ici, sinon le filtre de période ne pourrait
+     *    pas être testé de bout en bout.
      */
-    private function call(string $method, array $params = [], array $post = []): array
+    private function call(string $method, array $params = [], array $post = [], array $get = []): array
     {
         $_POST = $post;
+        $_GET = $get;
 
         // En CLI, `http_response_code()` renvoie `false` tant qu'aucun code
         // n'a été explicitement posé : on l'initialise à 200 pour que le
@@ -139,6 +144,7 @@ class CaisseBrouillonTest extends TestCase
 
         $status = http_response_code();
         http_response_code(200); // reset pour le test suivant
+        $_GET = [];
 
         return [$status ?: 200, json_decode($output, true)];
     }
@@ -387,5 +393,140 @@ class CaisseBrouillonTest extends TestCase
 
         [, $dataCompteur2] = $this->call('compteur');
         $this->assertSame(0, (int)($dataCompteur2['count'] ?? -1), 'Un brouillon converti ne compte plus.');
+    }
+
+    // ── Filtre de période ───────────────────────────────────────────
+
+    /**
+     * Crée un brouillon avec une date de modification arbitraire.
+     *
+     * Le filtre porte sur `updated_at` (le brouillon le plus récemment
+     * MODIFIÉ), pas sur `created_at`.
+     */
+    private function creerBrouillonDate(string $libelle, string $updatedAt): int
+    {
+        self::$pdo->prepare(
+            "INSERT INTO caisse_brouillons
+                (libelle, payload, total, nb_articles, status, shop_id, user_id, created_at, updated_at)
+             VALUES (?, '[]', 1000, 1, 'ouvert', ?, ?, ?, ?)"
+        )->execute([$libelle, $this->ids['shopA'], $this->ids['user'], $updatedAt, $updatedAt]);
+
+        return (int)self::$pdo->lastInsertId();
+    }
+
+    /**
+     * Le filtre « les N derniers jours » est appliqué CÔTÉ SERVEUR.
+     *
+     * Règle : « les N derniers jours » = N DATES CALENDAIRES, compteur à
+     * partir d'aujourd'hui. « 2 derniers jours » = aujourd'hui + hier
+     * (avant-hier est EXCLU) ; « 7 derniers jours » = aujourd'hui et les
+     * 6 jours précédents.
+     */
+    public function testFiltrePeriodeNeListeQueLesBrouillonsDeLaFenetre(): void
+    {
+        $this->creerBrouillonDate('BRD aujourdhui', date('Y-m-d 12:00:00'));
+        $this->creerBrouillonDate('BRD hier', date('Y-m-d 12:00:00', strtotime('-1 day')));
+        $this->creerBrouillonDate('BRD avant-hier', date('Y-m-d 12:00:00', strtotime('-2 days')));
+        $this->creerBrouillonDate('BRD j10', date('Y-m-d 12:00:00', strtotime('-10 days')));
+
+        // ── 1 jour : aujourd'hui UNIQUEMENT ─────────────────────────
+        [, $data] = $this->call('index', [], [], ['depuis_jours' => '1']);
+        $this->assertTrue($data['success'] ?? false);
+        $this->assertSame(['BRD aujourdhui'], $this->trierLibelles($data['data']), 'Sur 1 jour, seul le brouillon du jour passe.');
+
+        // ── 2 jours : aujourd'hui + hier (avant-hier EXCLU) ──────────
+        [, $data2] = $this->call('index', [], [], ['depuis_jours' => '2']);
+        $this->assertSame(
+            ['BRD aujourdhui', 'BRD hier'],
+            $this->trierLibelles($data2['data']),
+            'Sur 2 jours : aujourd\'hui + hier, pas avant-hier.'
+        );
+
+        // ── 7 jours : les 7 DERNIÈRES DATES (j10 est hors fenêtre) ───
+        [, $data7] = $this->call('index', [], [], ['depuis_jours' => '7']);
+        $this->assertSame(
+            ['BRD aujourdhui', 'BRD avant-hier', 'BRD hier'],
+            $this->trierLibelles($data7['data']),
+            'Sur 7 jours, avant-hier rentre mais j10 (10 jours) reste hors fenêtre.'
+        );
+
+        // ── 30 jours : j10 rentre ──────────────────────────────────
+        [, $data30] = $this->call('index', [], [], ['depuis_jours' => '30']);
+        $this->assertCount(4, $data30['data'], 'Sur 30 jours, les 4 brouillons passent.');
+
+        // ── 0 = PAS de filtre (tous) ───────────────────────────────
+        [, $data0] = $this->call('index', [], [], ['depuis_jours' => '0']);
+        $this->assertCount(4, $data0['data'], '« 0 » doit tout lister (aucun filtre).');
+        $this->assertSame(0, (int)($data0['depuis_jours'] ?? -1), 'Le serveur doit renvoyer la période appliquée.');
+
+        // ── Paramètre ABSENT : défaut = 2 jours ────────────────────
+        [, $dataDefaut] = $this->call('index');
+        $this->assertSame(2, (int)($dataDefaut['depuis_jours'] ?? -1), 'Sans paramètre, le défaut est 2 jours.');
+        $this->assertCount(2, $dataDefaut['data'], 'Sans paramètre, seuls aujourd\'hui + hier sont listés.');
+    }
+
+    /**
+     * Libellés triés (pour une comparaison déterministe).
+     */
+    private function trierLibelles(array $rows): array
+    {
+        $libelles = array_column($rows, 'libelle');
+        sort($libelles);
+
+        return $libelles;
+    }
+
+    /**
+     * Le compteur du badge suit EXACTEMENT le même filtre que la liste.
+     *
+     * Sinon le bouton « Brouillons » annoncerait « 4 brouillons » alors
+     * que le modal n'en montre aucun.
+     */
+    public function testCompteurSuitLeMemeFiltreDePeriodeQueLaListe(): void
+    {
+        $this->creerBrouillonDate('BRD aujourdhui', date('Y-m-d 12:00:00'));
+        $this->creerBrouillonDate('BRD hier', date('Y-m-d 12:00:00', strtotime('-1 day')));
+        $this->creerBrouillonDate('BRD j40', date('Y-m-d 12:00:00', strtotime('-40 days')));
+
+        foreach (['1', '2', '7', '30', '0'] as $jours) {
+            [, $liste] = $this->call('index', [], [], ['depuis_jours' => $jours]);
+            [, $compteur] = $this->call('compteur', [], [], ['depuis_jours' => $jours]);
+
+            // Le compteur ne compte que les OUVERTS ; la liste peut contenir
+            // des convertis. On compare donc au nombre d'OUVERTS listés.
+            $ouverts = count(array_filter(
+                $liste['data'],
+                static fn(array $r): bool => $r['status'] === CaisseBrouillon::STATUS_OUVERT
+            ));
+
+            $this->assertSame(
+                $ouverts,
+                (int)($compteur['count'] ?? -1),
+                "Le badge doit annoncer le nombre d\'OUVERTS de la fenêtre {$jours} jours."
+            );
+        }
+    }
+
+    /**
+     * Le filtre borne la fenêtre par DÉBUT DE JOUR, pas par « maintenant ».
+     *
+     * Conséquence : « 2 derniers jours » = aujourd'hui + hier. Un brouillon
+     * modifié AVANT-HIER à 01h00 est donc EXCLU, même s'il n'a que ~39h.
+     * Un brouillon modifié HIER à 01h00 est INCLUS, même s'il a ~40h.
+     */
+    public function testLeSeuilEstUnDebutDeJourEtPasUnInstant(): void
+    {
+        // Hier à 01h00 : INCLUS (hier est dans la fenêtre « 2 jours »),
+        // même si l'instant est à ~39h du seuil « now - 2 jours ».
+        $this->creerBrouillonDate('BRD hier 01h', date('Y-m-d 01:00:00', strtotime('-1 day')));
+
+        // Avant-hier à 01h00 : EXCLU (avant-hier n'est pas dans la fenêtre).
+        $this->creerBrouillonDate('BRD avant-hier 01h', date('Y-m-d 01:00:00', strtotime('-2 days')));
+
+        [, $data] = $this->call('index', [], [], ['depuis_jours' => '2']);
+        $libelles = $this->trierLibelles($data['data']);
+
+        $this->assertContains('BRD hier 01h', $libelles, 'Hier à 01h00 doit être dans la fenêtre de 2 jours.');
+        $this->assertNotContains('BRD avant-hier 01h', $libelles, 'Avant-hier n\'est pas dans la fenêtre de 2 jours.');
     }
 }

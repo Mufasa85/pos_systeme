@@ -699,9 +699,9 @@ class UserPageAccessRoutesTest extends TestCase
 
         $data = $result['data'];
         $this->assertCount(
-            13,
+            14,
             $data['pagesCatalog'],
-            'Cet ecran ne propose que les pages POS (13), pas les pages Hotel.'
+            'Cet ecran ne propose que les pages POS (14), pas les pages Hotel.'
         );
         $this->assertNotEmpty($data['pageUsers'], 'Les utilisateurs de la boutique doivent etre listes.');
         $this->assertSame($this->shopId, (int)$data['pageShopId']);
@@ -750,9 +750,10 @@ class UserPageAccessRoutesTest extends TestCase
             \App\Services\UserPageAccessService::FAMILY_GENERAL
         );
 
-        $this->assertCount(13, $catalog, 'La famille generale contient 13 pages.');
+        $this->assertCount(14, $catalog, 'La famille generale contient 14 pages.');
         $this->assertArrayHasKey('rapports', $catalog);
         $this->assertArrayHasKey('dashboard', $catalog);
+        $this->assertArrayHasKey('fidelite', $catalog);
         $this->assertArrayNotHasKey('hotel_reception', $catalog);
     }
 

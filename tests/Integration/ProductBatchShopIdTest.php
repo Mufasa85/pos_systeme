@@ -35,6 +35,7 @@ class ProductBatchShopIdTest extends TestCase
     private static $pdo;
     private $shopA;
     private $shopB;
+    private $shopC;
     private $categoryId;
     private $productIds = [];
     private $batchIds = [];
@@ -60,15 +61,17 @@ class ProductBatchShopIdTest extends TestCase
             );
         }
 
-        foreach (['A', 'B'] as $suffix) {
+        foreach (['A', 'B', 'C'] as $suffix) {
             $code = 'R3' . $suffix . '_' . strtoupper(bin2hex(random_bytes(3)));
             self::$pdo->prepare('INSERT INTO shops (nom, code, actif) VALUES (?, ?, 1)')
                 ->execute(['Boutique R3 ' . $suffix, $code]);
             $id = (int) self::$pdo->lastInsertId();
             if ($suffix === 'A') {
                 $this->shopA = $id;
-            } else {
+            } elseif ($suffix === 'B') {
                 $this->shopB = $id;
+            } else {
+                $this->shopC = $id;
             }
         }
 
@@ -76,10 +79,16 @@ class ProductBatchShopIdTest extends TestCase
             ->execute(['Catégorie R3 ' . bin2hex(random_bytes(3)), $this->shopA]);
         $this->categoryId = (int) self::$pdo->lastInsertId();
 
-        // 3 produits : un en boutique A, un en boutique B, un sans boutique.
+        // 2 produits : un en boutique A, un en boutique B.
+        //
+        // ⚠️ Depuis la migration 2026_12_05, `produits.shop_id` est NOT
+        //    NULL : un produit sans boutique n'existe plus (c'est ce qui
+        //    ferme le trou « deux lignes NULL avec le même code-barres »
+        //    de l'UNIQUE composite). Le cas « produit sans boutique » a
+        //    donc été REMPLACÉ par le cas « produit d'une 3e boutique ».
         $this->productIds[] = $this->creerProduit('R3 produit A', $this->shopA);
         $this->productIds[] = $this->creerProduit('R3 produit B', $this->shopB);
-        $this->productIds[] = $this->creerProduit('R3 produit sans boutique', null);
+        $this->productIds[] = $this->creerProduit('R3 produit C', $this->shopC);
     }
 
     private function creerProduit(string $nom, ?int $shopId): int
@@ -105,7 +114,8 @@ class ProductBatchShopIdTest extends TestCase
             self::$pdo->prepare('DELETE FROM produits WHERE id = ?')->execute([$id]);
         }
         self::$pdo->prepare('DELETE FROM categories WHERE id = ?')->execute([$this->categoryId]);
-        self::$pdo->prepare('DELETE FROM shops WHERE id IN (?, ?)')->execute([$this->shopA, $this->shopB]);
+        self::$pdo->prepare('DELETE FROM shops WHERE id IN (?, ?, ?)')
+            ->execute([$this->shopA, $this->shopB, $this->shopC]);
         $this->batchIds = [];
         $this->productIds = [];
     }
@@ -134,14 +144,19 @@ class ProductBatchShopIdTest extends TestCase
     }
 
     /**
-     * Le cas « produit sans boutique » : shop_id doit rester NULL, pas 0.
+     * Le cas « produit d'une 3e boutique » : le lot doit porter la
+     * boutique de son produit, jamais celle d'une autre.
+     *
+     * ⚠️ Ce test REMPLACE le cas « produit sans boutique » (shop_id
+     *    NULL), qui n'existe plus depuis la migration 2026_12_05 :
+     *    `produits.shop_id` est NOT NULL.
      */
-    public function testUnLotDeProduitSansBoutiqueANullShopId(): void
+    public function testUnLotDeProduitDeTroisiemeBoutiqueANullShopId(): void
     {
         $model = new ProductBatch();
 
         $batchId = $model->create([
-            'product_id' => $this->productIds[2],   // shop_id NULL
+            'product_id' => $this->productIds[2],   // boutique C
             'batch_number' => 'R3-TEST-SANS-BOUTIQUE',
             'stock' => 5.0,
             'date_expiration' => null,
@@ -152,8 +167,8 @@ class ProductBatchShopIdTest extends TestCase
             'SELECT shop_id FROM product_batches WHERE id = ' . (int)$batchId
         )->fetch();
 
-        $this->assertNull($row['shop_id'],
-            'un lot de produit sans boutique doit avoir shop_id NULL (jamais 0)');
+        $this->assertSame((int)$this->shopC, (int)$row['shop_id'],
+            'le lot doit porter la boutique de son produit (jamais 0, jamais NULL)');
     }
 
     /**
@@ -306,10 +321,10 @@ class ProductBatchShopIdTest extends TestCase
     }
 
     /**
-     * Un produit sans boutique : ses lots n'apparaissent dans AUCUNE
-     * boutique (shop_id NULL ne matche aucun `shop_id = X`).
+     * Un produit d'une 3e boutique : ses lots n'apparaissent dans AUCUNE
+     * des deux boutiques A et B (shop_id ne matche aucun `shop_id = X`).
      */
-    public function testLesLotsSansBoutiqueNApparaissentDansAucuneBoutique(): void
+    public function testLesLotsDUneTroisiemeBoutiqueNApparaissentDansAucuneBoutique(): void
     {
         $model = new ProductBatch();
 
@@ -324,7 +339,7 @@ class ProductBatchShopIdTest extends TestCase
         foreach ([$this->shopA, $this->shopB] as $shopId) {
             $page = $model->getPage($shopId, 50, 0, 'keyset', null, null, true);
             $this->assertNotContains($lot, array_column($page['rows'], 'id'),
-                'un lot sans boutique ne doit apparaître dans aucune boutique');
+                'un lot d\'une 3e boutique ne doit apparaître dans aucune des deux autres');
         }
     }
 }

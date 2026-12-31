@@ -60,9 +60,21 @@ class ReportTaxGroupTest extends TestCase
 
         // ── Catégorie + produits ───────────────────────────────────────
         // ⚠️ La colonne est `categories.category` (et non `nom`).
+        //
+        // ⚠️ Depuis la migration 2026_12_05, `produits.shop_id` est NOT
+        //    NULL : le produit de test doit être rattaché à une boutique.
+        $shopId = (int)self::$pdo->query("SELECT id FROM shops ORDER BY id LIMIT 1")->fetchColumn();
+        if (!$shopId) {
+            self::$pdo->prepare('INSERT INTO shops (nom, code, actif) VALUES (?, ?, 1)')
+                ->execute(['Boutique RTG', 'RTG_' . strtoupper(bin2hex(random_bytes(3)))]);
+            $shopId = (int)self::$pdo->lastInsertId();
+        }
+        $this->ids['shop'] = $shopId;
+
         $catId = self::$pdo->query("SELECT id FROM categories ORDER BY id LIMIT 1")->fetchColumn();
         if (!$catId) {
-            self::$pdo->prepare("INSERT INTO categories (category) VALUES ('__RTG__')")->execute();
+            self::$pdo->prepare("INSERT INTO categories (category, shop_id) VALUES ('__RTG__', ?)")
+                ->execute([$shopId]);
             $catId = (int)self::$pdo->lastInsertId();
         }
         $this->ids['categorie'] = (int)$catId;
@@ -99,9 +111,9 @@ class ReportTaxGroupTest extends TestCase
     {
         $nom = $prefixe . '_' . bin2hex(random_bytes(3));
         self::$pdo->prepare(
-            "INSERT INTO produits (code_barres, nom, category_id, prix, stock, taxe_id)
-             VALUES (?, ?, ?, 1000, 100, ?)"
-        )->execute([$nom, $nom, $this->ids['categorie'], $taxeId]);
+            "INSERT INTO produits (code_barres, nom, category_id, shop_id, prix, stock, taxe_id)
+             VALUES (?, ?, ?, ?, 1000, 100, ?)"
+        )->execute([$nom, $nom, $this->ids['categorie'], $this->ids['shop'], $taxeId]);
         $this->ids[$prefixe === 'RTG_B' ? 'produitB' : 'produitA'] = (int)self::$pdo->lastInsertId();
     }
 
