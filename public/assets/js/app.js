@@ -1348,6 +1348,11 @@ const posCart = {
             this.items.push({
                 produit_id: product.id,
                 nom: product.nom,
+                // Code-barres du produit : il doit suivre la ligne jusqu'au
+                // payload DGI (cf. `validateWithDGI()` → `articles[]`).
+                // Il n'est PAS relu depuis `allProducts` au moment de la
+                // facturation : la ligne de panier est la seule source.
+                code_barres: product.code_barres || '',
                 prix: parseFloat(product.prix),
                 quantite: 1,
                 maxStock: product.stock,
@@ -1412,6 +1417,10 @@ const posCart = {
             this.items.push({
                 produit_id: product.id,
                 nom: product.nom,
+                // Code-barres : même raison que pour le produit à l'unité
+                // (cf. `addToCart`) — la ligne de panier est la seule source
+                // du payload DGI.
+                code_barres: product.code_barres || '',
                 prix: parseFloat(product.prix),
                 quantite: parseFloat(quantite),
                 maxStock: product.stock,
@@ -1918,6 +1927,11 @@ const posCart = {
 
                     return {
                         name: item.nom,
+                        // Code-barres du produit : la ligne de panier le porte
+                        // (cf. `addToCart` / `addPoidsToCart`). Envoyé tel quel,
+                        // sans relecture du catalogue : la valeur est celle du
+                        // produit au moment où il a été ajouté au panier.
+                        code_barres: item.code_barres || '',
                         quantity: item.quantite,
                         price: item.prix,
                         tax_rate: item.tax_rate || 0,
@@ -2171,64 +2185,62 @@ const posCart = {
             console.warn('Error parsing ht_tva_group:', e);
         }
 
-        // Display each category (a=standard, b, c, d, e, f=reduced, g, h, i, j, k, l, m, n, o, p)
-        const TAX_CATEGORIES = [
-            { key: 'haa', label: 'A', tax: 0, description: 'EXONERE ET HORS CHAMP', ts: 'tsa' },
-            { key: 'hab', label: 'B', tax: 16, description: 'Taxable', ts: 'tsb' },
-            { key: 'hac', label: 'C', tax: 5, description: 'Taxable', ts: 'tsc' },
-            { key: 'had', label: 'D', tax: 0, description: 'Régimes dérogatoires TVA', ts: 'tsd' },
-            { key: 'hae', label: 'E', tax: 0, description: 'Exportation et opération assimilées', ts: 'tse' },
-            { key: 'haf', label: 'F', tax: 16, description: 'TVA marché public à financement exterieur ', ts: 'tsf' },
-            { key: 'hag', label: 'G', tax: 5, description: 'TVA marché public à financement exterieur ', ts: 'tsg' },
-            { key: 'hah', label: 'H', tax: 0, description: 'consignation/déconsignation emballage', ts: 'tsh' },
-            { key: 'hai', label: 'I', tax: 0, description: 'Garantie et caution', ts: 'tsi' },
-            { key: 'haj', label: 'J', tax: 0, description: 'Débours', ts: 'tsj' },
-            { key: 'hak', label: 'K', tax: 0, description: 'Opérations réalisées par les non-assujettis', ts: 'tsk' },
-            { key: 'hal', label: 'L', tax: 0, description: 'Prélèvements sur les ventes', ts: 'tsl' },
-            { key: 'ham', label: 'M', tax: 0, description: 'Ventes réglemntées TVA spécifique', ts: 'tsm' },
-            { key: 'han', label: 'N', tax: 0, description: 'TVA spécifique', ts: 'tsn' },
-            { key: 'hao', label: 'O', tax: 1, description: 'Taxable', ts: 'tso' },
-            { key: 'hap', label: 'P', tax: 1, description: 'TVA marché public à financement extérieur', ts: 'tsp' }
-        ];
+        // Nomenclature FACNO v2.0 (A..S) : injectée par le serveur
+        // (`app/views/partials/tax-groups.php` → `window.TAX_GROUPS`), lue via
+        // `window.OsatTaxGroups`. La liste ne vit PLUS en dur ici : avant la
+        // v2.0 elle était dupliquée dans 7 fichiers, et un groupe ajouté à la
+        // nomenclature (Q, R, S) n'apparaissait dans aucune ventilation.
+        const TAX_CATEGORIES = window.OsatTaxGroups ? window.OsatTaxGroups.all() : [];
 
         TAX_CATEGORIES.forEach(cat => {
             // Appliquer le signe de négation (sign = -1 quand le type EST FA ou EA)
             const ht = (parseFloat(haData[cat.key]) || 0);
-            const va = (parseFloat(vaData['va' + cat.key.slice(-1)]) || 0);
+            const va = (parseFloat(vaData[cat.vaKey]) || 0);
             const ts = (parseFloat(tsData[cat.ts]) || 0);
 
             if (Math.abs(ht) > 0 || Math.abs(va) > 0 || Math.abs(ts) > 0) {
                 const htLabel = cat.tax === 0 ? 'TOTAL' : 'HT';
-                const taxRateText = cat.tax === 0 ? '' : ` ${cat.tax} %`;
+                // ⚠️ PAS de taux ajouté ici : le libellé officiel le porte déjà
+                // (« Taxable 16% », « … (5%) »). L'ajouter une 2e fois imprimait
+                // « Taxable 16% 16 % ».
                 html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 10px;">
-                    <span>${htLabel}[${cat.label}] ${cat.description}${taxRateText} :</span>
+                    <span>${htLabel}[${cat.label}] ${cat.description} :</span>
                     <span>${ht.toFixed(2)} Fc</span>
                 </div>`;
                 if (Math.abs(ts) > 0) {
                     html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 10px; color: #666;">
-                        <span>TS[${cat.label}] ${cat.description}${taxRateText} :</span>
+                        <span>TS[${cat.label}] ${cat.description} :</span>
                         <span>${ts.toFixed(2)} Fc</span>
                     </div>`;
                 }
                 if (Math.abs(va) > 0) {
                     html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 10px; color: #666;">
-                        <span>TVA[${cat.label}] ${cat.description}${taxRateText} :</span>
+                        <span>TVA[${cat.label}] ${cat.description} :</span>
                         <span>${va.toFixed(2)} Fc</span>
                     </div>`;
                 }
             }
         });
 
-        // Only show exonerated items when tax_etiquette is "A" (haa)
+        // Depuis la FACNO v2.0, « exonéré » (A) et « hors champ » (S) sont
+        // DEUX groupes distincts : un seul bloc « EXONERE ET HORS CHAMP » les
+        // confondait. On imprime un bloc par groupe, avec le libellé officiel.
         if (dgiResponse) {
-            const exoneratedItems = this.items.filter(item => item.tax_etiquette === 'A' || item.tax_etiquette === 'haa');
-            const exoneratedTotal = exoneratedItems.reduce((sum, item) => sum + this.calculateItemTTC(item).lineHT, 0) * taxBreakdownSign;
-            if (exoneratedItems.length > 0 && Math.abs(exoneratedTotal) > 0) {
-                html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 5px; color: #888;">
-                    <span>EXONERE ET HORS CHAMP:</span>
-                    <span>${exoneratedTotal.toFixed(2)} Fc</span>
-                </div>`;
-            }
+            [['A', 'EXONERE:'], ['S', 'HORS CHAMP:']].forEach(([code, libelle]) => {
+                const items = window.OsatTaxGroups
+                    ? window.OsatTaxGroups.itemsOfGroup(this.items, code)
+                    : [];
+                if (items.length === 0) {
+                    return;
+                }
+                const total = items.reduce((sum, item) => sum + this.calculateItemTTC(item).lineHT, 0) * taxBreakdownSign;
+                if (Math.abs(total) > 0) {
+                    html += `<div class="receipt-total-row" style="font-size: 11px; padding-left: 5px; color: #888;">
+                        <span>${libelle}</span>
+                        <span>${total.toFixed(2)} Fc</span>
+                    </div>`;
+                }
+            });
         }
 
         return html;
@@ -3585,25 +3597,15 @@ async function fetchServiceBillData(invoice_number, store_isf) {
     return null;
 }
 
-// Catégories de taxes (DGI) pour le détail HT/TVA
-const PROFORMA_TAX_CATEGORIES = [
-    { key: 'haa', label: 'A', tax: 0, description: 'EXONERE ET HORS CHAMP', ts: 'tsa' },
-    { key: 'hab', label: 'B', tax: 16, description: 'Taxable', ts: 'tsb' },
-    { key: 'hac', label: 'C', tax: 5, description: 'Taxable', ts: 'tsc' },
-    { key: 'had', label: 'D', tax: 0, description: 'Régimes dérogatoires TVA', ts: 'tsd' },
-    { key: 'hae', label: 'E', tax: 0, description: 'Exportation et opération assimilée', ts: 'tse' },
-    { key: 'haf', label: 'F', tax: 16, description: 'TVA marché public à financement ext.', ts: 'tsf' },
-    { key: 'hag', label: 'G', tax: 5, description: 'TVA marché public à financement ext.', ts: 'tsg' },
-    { key: 'hah', label: 'H', tax: 0, description: 'Consignation/déconsignation emballage', ts: 'tsh' },
-    { key: 'hai', label: 'I', tax: 0, description: 'Garantie et caution', ts: 'tsi' },
-    { key: 'haj', label: 'J', tax: 0, description: 'Débours', ts: 'tsj' },
-    { key: 'hak', label: 'K', tax: 0, description: 'Opérations par les non-assujettis', ts: 'tsk' },
-    { key: 'hal', label: 'L', tax: 0, description: 'Prélèvements sur les ventes', ts: 'tsl' },
-    { key: 'ham', label: 'M', tax: 0, description: 'Ventes réglementées TVA spécifique', ts: 'tsm' },
-    { key: 'han', label: 'N', tax: 0, description: 'TVA spécifique', ts: 'tsn' },
-    { key: 'hao', label: 'O', tax: 1, description: 'Taxable', ts: 'tso' },
-    { key: 'hap', label: 'P', tax: 1, description: 'TVA marché public à financement ext.', ts: 'tsp' }
-];
+// Nomenclature FACNO v2.0 (A..S) : injectée par le serveur
+// (`app/views/partials/tax-groups.php` → `window.TAX_GROUPS`), lue via
+// `window.OsatTaxGroups`. Ce tableau était la 2e copie en dur de la
+// taxonomie dans ce seul fichier (la 1re était dans `getTaxBreakdownHtml`) ;
+// elles divergeaient déjà sur les libellés (« opération assimilée » ici,
+// « opérations assimilées » là).
+function getProformaTaxCategories() {
+    return window.OsatTaxGroups ? window.OsatTaxGroups.all() : [];
+}
 
 function parseHtTva(htTvaRaw, tsRaw) {
     // Le champ ht_tva est une chaîne JSON imbriquée:
@@ -3637,27 +3639,28 @@ function parseHtTva(htTvaRaw, tsRaw) {
 function buildProformaTaxBreakdownHtml(htTvaRaw, tsRaw) {
     const { ha, va, ts } = parseHtTva(htTvaRaw, tsRaw);
     let html = '';
-    PROFORMA_TAX_CATEGORIES.forEach(cat => {
+    getProformaTaxCategories().forEach(cat => {
         const ht = parseFloat(ha[cat.key]) || 0;
-        const vaKey = 'va' + cat.key.slice(-1); // haa -> vaa, hab -> vab
-        const vat = parseFloat(va[vaKey]) || 0;
+        const vat = parseFloat(va[cat.vaKey]) || 0;
         const tsValue = parseFloat(ts[cat.ts]) || 0;
         if (Math.abs(ht) > 0 || Math.abs(vat) > 0 || Math.abs(tsValue) > 0) {
             const htLabel = cat.tax === 0 ? 'TOTAL' : 'HT';
-            const taxRateText = cat.tax === 0 ? '' : (' ' + cat.tax + '%');
+            // ⚠️ PAS de taux ajouté ici : le libellé officiel le porte déjà
+            // (« Taxable 16% », « … (5%) »). L'ajouter une 2e fois imprimait
+            // « Taxable 16% 16% ».
             html += '<div class="receipt-total-row" style="padding-left:10px;">'
-                + '<span>' + htLabel + '[' + cat.label + '] ' + cat.description + taxRateText + ' :</span>'
+                + '<span>' + htLabel + '[' + cat.label + '] ' + cat.description + ' :</span>'
                 + '<span>' + ht.toFixed(2) + ' Fc</span>'
                 + '</div>';
             if (Math.abs(tsValue) > 0) {
                 html += '<div class="receipt-total-row" style="padding-left:10px;">'
-                    + '<span>TS[' + cat.label + '] ' + cat.description + taxRateText + ' :</span>'
+                    + '<span>TS[' + cat.label + '] ' + cat.description + ' :</span>'
                     + '<span>' + tsValue.toFixed(2) + ' Fc</span>'
                     + '</div>';
             }
             if (Math.abs(vat) > 0) {
                 html += '<div class="receipt-total-row" style="padding-left:10px;">'
-                    + '<span>TVA[' + cat.label + '] ' + cat.description + taxRateText + ' :</span>'
+                    + '<span>TVA[' + cat.label + '] ' + cat.description + ' :</span>'
                     + '<span>' + vat.toFixed(2) + ' Fc</span>'
                     + '</div>';
             }
@@ -3667,10 +3670,7 @@ function buildProformaTaxBreakdownHtml(htTvaRaw, tsRaw) {
 }
 
 function getTaxRateFromGroup(group) {
-    if (!group) return 0;
-    const g = String(group).toUpperCase();
-    const cat = PROFORMA_TAX_CATEGORIES.find(c => c.label === g);
-    return cat ? cat.tax : 0;
+    return window.OsatTaxGroups ? window.OsatTaxGroups.rate(group) : 0;
 }
 
 function getDiscountLabelForArticle(article) {

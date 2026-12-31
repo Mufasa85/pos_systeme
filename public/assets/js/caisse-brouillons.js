@@ -361,6 +361,11 @@
             posCart.items = articles.map(a => ({
                 produit_id: parseInt(a.produit_id, 10),
                 nom: a.nom || '',
+                // Code-barres : sans lui, un panier repris en brouillon
+                // enverrait une ligne SANS code-barres à la DGI, alors que
+                // la même vente faite directement l'enverrait. La reprise
+                // doit produire un payload identique.
+                code_barres: a.code_barres || '',
                 prix: parseFloat(a.prix) || 0,
                 quantite: parseFloat(a.quantite) || 0,
                 maxStock: a.maxStock ?? null,
